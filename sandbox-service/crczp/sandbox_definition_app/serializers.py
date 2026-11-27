@@ -27,10 +27,13 @@ class DefinitionSerializer(serializers.ModelSerializer['models.Definition']):
         """Meta options for DefinitionSerializer."""
 
         model = models.Definition
-        fields = ('id', 'name', 'url', 'rev', 'created_by')
-        read_only_fields: tuple[str, ...] = ('id', 'name', 'created_by')
+        fields = ('id', 'name', 'url', 'rev', 'created_by', 'organization')
+        read_only_fields: tuple[str, ...] = ('id', 'name', 'created_by', 'organization')
         validators = [
-            UniqueTogetherValidator(queryset=models.Definition.objects.all(), fields=['url', 'rev'])
+            UniqueTogetherValidator(
+                queryset=models.Definition.objects.all(),
+                fields=['url', 'rev', 'organization'],
+            )
         ]
 
     @extend_schema_field(field=UserSerializer())

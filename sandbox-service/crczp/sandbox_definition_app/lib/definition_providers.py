@@ -191,3 +191,28 @@ class GitHubProvider(DefinitionProvider):
             requests.exceptions.RequestException,
         ) as exc:
             raise exceptions.GitError('Failed to get sha of the GIT rev.', exc) from exc
+
+    def create_or_update_file(self, path: str, content: str, message: str, branch: str = 'main') -> str:
+        """Commit a file to the repo. Returns the commit SHA."""
+        try:
+            existing = self.repo.get_contents(path, ref=branch)
+            if isinstance(existing, list):
+                raise exceptions.GitError(f"Path '{path}' is a directory, cannot update as file.")
+            result = self.repo.update_file(path, message, content, existing.sha, branch=branch)
+        except UnknownObjectException:
+            result = self.repo.create_file(path, message, content, branch=branch)
+        except (GithubException, requests.exceptions.RequestException) as exc:
+            raise exceptions.GitError(f'Failed to write {path} to GitHub.') from exc
+        return result['commit'].sha
+
+    def delete_file(self, path: str, message: str, branch: str = 'main') -> None:
+        """Delete a file from the repo."""
+        try:
+            existing = self.repo.get_contents(path, ref=branch)
+            if isinstance(existing, list):
+                raise exceptions.GitError(f"Path '{path}' is a directory, cannot delete as file.")
+            self.repo.delete_file(path, message, existing.sha, branch=branch)
+        except UnknownObjectException:
+            LOG.warning('delete_file_not_found', path=path, branch=branch)
+        except (GithubException, requests.exceptions.RequestException) as exc:
+            raise exceptions.GitError(f'Failed to delete {path} from GitHub.') from exc

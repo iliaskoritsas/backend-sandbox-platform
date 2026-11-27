@@ -38,12 +38,18 @@ VARIABLES_FILENAME = 'variables.yml'
 EBS_SNAPSHOT_ID = re.compile(r'snap-([0-9a-f]{8}|[0-9a-f]{17})')
 
 
-def create_definition(url: str, created_by: User | None, rev: str = 'master') -> Definition:
+def create_definition(
+    url: str,
+    created_by: User | None,
+    rev: str = 'master',
+    organization: str = 'legacy',
+) -> Definition:
     """Validates and creates a new definition in database.
 
     :param url: URL of sandbox definition Git repository
     :param created_by: User creating sandbox definition
     :param rev: Revision of the repository
+    :param organization: Organization ID from Keycloak org_id claim
     :return: New definition instance
     """
     force_refresh = (
@@ -68,7 +74,7 @@ def create_definition(url: str, created_by: User | None, rev: str = 'master') ->
             error_message = f'Unknown error: {serializer.errors}'
 
         raise exceptions.ValidationError(error_message)
-    return serializer.save(created_by=created_by)
+    return serializer.save(created_by=created_by, organization=organization)
 
 
 def load_definition(stream: TextIO) -> TopologyDefinition:

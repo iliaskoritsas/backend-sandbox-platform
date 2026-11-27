@@ -6,6 +6,32 @@ from django.contrib.auth.models import User
 from django.db import models
 
 
+class PlatformSettings(models.Model):
+    """Singleton model for platform-wide settings."""
+
+    managed_repo_url = models.URLField(
+        blank=True,
+        default='',
+        help_text='GitHub repo URL for storing platform-managed topologies.',
+    )
+
+    class Meta:
+        verbose_name_plural = 'platform settings'
+
+    @classmethod
+    def load(cls) -> 'PlatformSettings':
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        super().save(*args, **kwargs)
+
+    @override
+    def __str__(self) -> str:
+        return 'PlatformSettings'
+
+
 class Definition(models.Model):
     """Represents a sandbox definition consisting of a git URL and revision."""
 
@@ -21,11 +47,23 @@ class Definition(models.Model):
         null=True,
         help_text='The user that created this definition.',
     )
+    organization = models.CharField(
+        max_length=100,
+        db_index=True,
+        default='legacy',
+        help_text='Organization ID from Keycloak org_id claim.',
+    )
 
     class Meta:  # pylint: disable=too-few-public-methods
         """Meta options for Definition."""
 
         ordering = ['id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['url', 'rev', 'organization'],
+                name='unique_definition_per_org',
+            ),
+        ]
 
     @override
     def __str__(self) -> str:

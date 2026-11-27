@@ -19,6 +19,8 @@ from rest_framework.views import APIView
 
 from crczp.cloud_commons import UNIVERSAL_ROLES
 from crczp.sandbox_common_lib import exceptions, utils
+from crczp.sandbox_common_lib.org_context import get_org_id
+from crczp.sandbox_common_lib.org_scoping import OrgScopedMixin
 from crczp.sandbox_common_lib.pagination import SortableViewMixin
 from crczp.sandbox_common_lib.swagger_typing import (
     DefinitionRequestSerializer,
@@ -56,7 +58,7 @@ REPOSITORY_RESPONSE_PATTERNS = {
         **{k: v for k, v in utils.ERROR_RESPONSES.items() if k in [401, 403, 500]},
     },
 )
-class DefinitionListCreateView(SortableViewMixin, generics.ListCreateAPIView[Definition]):
+class DefinitionListCreateView(OrgScopedMixin, SortableViewMixin, generics.ListCreateAPIView[Definition]):
     """
     get: Retrieve a list of sandbox definitions.
     """
@@ -80,7 +82,8 @@ class DefinitionListCreateView(SortableViewMixin, generics.ListCreateAPIView[Def
         url: str = request.data.get('url') or ''
         rev = request.data.get('rev', 'master')
         created_by = request.user if isinstance(request.user, User) else None
-        definition = definitions.create_definition(url, created_by, rev)
+        org_id = get_org_id(request)
+        definition = definitions.create_definition(url, created_by, rev, organization=org_id)
         serializer = self.serializer_class(definition)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
@@ -89,7 +92,7 @@ class DefinitionListCreateView(SortableViewMixin, generics.ListCreateAPIView[Def
     methods=['GET'], responses={200: SandboxDefinitionSerializer, **COMMON_RESPONSE_PATTERNS}
 )
 @extend_schema(methods=['DELETE'], responses={**COMMON_RESPONSE_PATTERNS})
-class DefinitionDetailDeleteView(generics.RetrieveDestroyAPIView[Definition]):
+class DefinitionDetailDeleteView(OrgScopedMixin, generics.RetrieveDestroyAPIView[Definition]):
     """
     get: Retrieve the definition.
     delete: Delete the definition.
@@ -111,7 +114,7 @@ class DefinitionDetailDeleteView(generics.RetrieveDestroyAPIView[Definition]):
         **REPOSITORY_RESPONSE_PATTERNS,
     },
 )
-class DefinitionRefsListView(SortableViewMixin, generics.ListAPIView[Any]):
+class DefinitionRefsListView(OrgScopedMixin, SortableViewMixin, generics.ListAPIView[Any]):
     """
     get: Retrieve a list of definition refs (branches and tags).
     """
@@ -124,7 +127,7 @@ class DefinitionRefsListView(SortableViewMixin, generics.ListAPIView[Any]):
     @override
     def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         def_id = self.kwargs.get('definition_id')
-        definition = utils.get_object_or_404(Definition, pk=def_id)
+        definition = self.get_object_for_org(Definition, pk=def_id)
         provider: DefinitionProvider = definitions.get_def_provider(
             definition.url, settings.CRCZP_CONFIG
         )
@@ -142,7 +145,7 @@ class DefinitionRefsListView(SortableViewMixin, generics.ListAPIView[Any]):
         **REPOSITORY_RESPONSE_PATTERNS,
     },
 )
-class DefinitionTopologyView(generics.RetrieveAPIView[Any]):
+class DefinitionTopologyView(OrgScopedMixin, generics.RetrieveAPIView[Any]):
     """
     get: Retrieve topology visualisation data from TopologyDefinition
 
@@ -174,7 +177,7 @@ class DefinitionTopologyView(generics.RetrieveAPIView[Any]):
     methods=['POST'],
     responses={201: serializers.LocalVariableSerializer(many=True), **REPOSITORY_RESPONSE_PATTERNS},
 )
-class LocalSandboxVariablesView(generics.CreateAPIView[Any]):
+class LocalSandboxVariablesView(OrgScopedMixin, generics.CreateAPIView[Any]):
     """View to generate and post variables for local sandboxes."""
 
     queryset = Definition.objects.all()
@@ -212,7 +215,7 @@ class LocalSandboxVariablesView(generics.CreateAPIView[Any]):
     methods=['GET'],
     responses={200: OpenApiResponse(description='Variables List'), **COMMON_RESPONSE_PATTERNS},
 )
-class DefinitionVariablesView(APIView):
+class DefinitionVariablesView(OrgScopedMixin, APIView):
     """View to retrieve APG variable names from a definition."""
 
     queryset = Definition.objects.none()
@@ -221,7 +224,7 @@ class DefinitionVariablesView(APIView):
     def get(self, request: Request, *args: Any, **kwargs: Any) -> Response:  # pylint: disable=unused-argument
         """Retrieve APG variables from TopologyDefinition, empty list if variables.yml was not
         found."""
-        definition = utils.get_object_or_404(Definition, pk=kwargs.get('definition_id'))
+        definition = self.get_object_for_org(Definition, pk=kwargs.get('definition_id'))
         variable_names = []
         try:
             variables = definitions.get_variables(
@@ -250,7 +253,7 @@ class DefinitionVariablesView(APIView):
         **COMMON_RESPONSE_PATTERNS,
     },
 )
-class DefinitionRolesView(APIView):
+class DefinitionRolesView(OrgScopedMixin, APIView):
     """View to retrieve the role names a definition declares, at a revision."""
 
     queryset = Definition.objects.none()
@@ -259,7 +262,7 @@ class DefinitionRolesView(APIView):
     # noinspection PyMethodMayBeStatic
     def get(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Return the definition's declared role names at the requested (or stored) revision."""
-        definition = utils.get_object_or_404(Definition, pk=kwargs.get('definition_id'))
+        definition = self.get_object_for_org(Definition, pk=kwargs.get('definition_id'))
         rev = request.query_params.get('rev') or definition.rev
         provider = definitions.get_def_provider(definition.url, settings.CRCZP_CONFIG)
         rev_sha = provider.get_rev_sha(rev)
