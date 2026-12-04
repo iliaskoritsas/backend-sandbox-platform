@@ -146,6 +146,12 @@ class PoolListCreateView(OrgScopedMixin, SortableViewMixin, generics.ListCreateA
         The key is then used as management key for this pool, which means that the management
          key-pair is the same for each sandbox in the pool.
         """
+        from crczp.sandbox_definition_app.models import Definition
+
+        definition_id = request.data.get('definition_id')
+        if definition_id is not None:
+            self.get_object_for_org(Definition, org_field='organization', pk=definition_id)
+
         created_by = request.user if isinstance(request.user, User) else None
         pool = pools.create_pool(request.data, created_by)
         serializer = self.serializer_class(pool)
@@ -577,7 +583,9 @@ class SandboxAllocationUnitListCreateView(OrgScopedMixin, SortableViewMixin, gen
           training without pre-allocated sandboxes. The token must be the one of the training
           that holds the pool, and the caller may have one active sandbox in the pool.
         """
-        pool = pools.get_pool(kwargs['pool_id'])
+        pool = self.get_object_for_org(
+            Pool, org_field='definition__organization', pk=kwargs['pool_id'],
+        )
         count_param = request.GET.get('count')
         count: int | None = None
         if count_param is not None:
@@ -1451,7 +1459,7 @@ def _get_pool_declared_roles(pool: Pool) -> set[str] | None:
     """
     try:
         topology_definition = definitions.get_definition(
-            pool.definition.url, pool.rev_sha, settings.CRCZP_CONFIG
+            pool.definition.url, pool.rev_sha, settings.CRCZP_CONFIG, definition_obj=pool.definition
         )
     except exceptions.GitError as ex:
         LOG.warning(

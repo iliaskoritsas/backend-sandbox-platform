@@ -216,3 +216,55 @@ class GitHubProvider(DefinitionProvider):
             LOG.warning('delete_file_not_found', path=path, branch=branch)
         except (GithubException, requests.exceptions.RequestException) as exc:
             raise exceptions.GitError(f'Failed to delete {path} from GitHub.') from exc
+
+    def create_branch(self, branch_name: str, source: str = 'main') -> str:
+        """Create a new branch from *source*. Returns the new branch's HEAD SHA.
+
+        Idempotent: if the branch already exists, returns its current HEAD SHA
+        without raising.
+        """
+        try:
+            source_sha = self.repo.get_commit(source).sha
+        except (UnknownObjectException, GithubException, requests.exceptions.RequestException) as exc:
+            raise exceptions.GitError(
+                f'Cannot resolve source branch {source!r} for new branch {branch_name!r}.'
+            ) from exc
+        try:
+            self.repo.create_git_ref(f'refs/heads/{branch_name}', source_sha)
+            LOG.info(
+                'branch_created',
+                branch=branch_name, source=source, source_sha=source_sha,
+                repo=self.repo.full_name,
+            )
+            return source_sha
+        except GithubException as exc:
+            if exc.status == 422:
+                existing = self.repo.get_branch(branch_name)
+                LOG.info(
+                    'branch_already_exists',
+                    branch=branch_name, sha=existing.commit.sha,
+                    repo=self.repo.full_name,
+                )
+                return existing.commit.sha
+            raise exceptions.GitError(
+                f'Failed to create branch {branch_name!r} in {self.repo.full_name}.'
+            ) from exc
+
+    def delete_branch(self, branch_name: str) -> None:
+        """Delete a branch. Idempotent: does not raise if already gone."""
+        try:
+            ref = self.repo.get_git_ref(f'heads/{branch_name}')
+            ref.delete()
+            LOG.info(
+                'branch_deleted',
+                branch=branch_name, repo=self.repo.full_name,
+            )
+        except UnknownObjectException:
+            LOG.warning(
+                'branch_delete_not_found',
+                branch=branch_name, repo=self.repo.full_name,
+            )
+        except (GithubException, requests.exceptions.RequestException) as exc:
+            raise exceptions.GitError(
+                f'Failed to delete branch {branch_name!r} from {self.repo.full_name}.'
+            ) from exc

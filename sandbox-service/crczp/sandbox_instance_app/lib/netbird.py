@@ -98,7 +98,7 @@ def _get_vpn_entrypoints(sandbox: Sandbox) -> list[Any]:
 
 def _get_vpn_settings(sandbox: Sandbox) -> Any | None:
     pool = sandbox.allocation_unit.pool
-    top_def = definitions.get_definition(pool.definition.url, pool.rev_sha, settings.CRCZP_CONFIG)
+    top_def = definitions.get_definition(pool.definition.url, pool.rev_sha, settings.CRCZP_CONFIG, definition_obj=pool.definition)
     return getattr(top_def, 'vpn', None)
 
 
@@ -111,7 +111,7 @@ def _get_vpn_dns(sandbox: Sandbox) -> Any | None:
 
 def _get_declared_roles(sandbox: Sandbox) -> set[str]:
     pool = sandbox.allocation_unit.pool
-    top_def = definitions.get_definition(pool.definition.url, pool.rev_sha, settings.CRCZP_CONFIG)
+    top_def = definitions.get_definition(pool.definition.url, pool.rev_sha, settings.CRCZP_CONFIG, definition_obj=pool.definition)
     return top_def.get_declared_roles()
 
 

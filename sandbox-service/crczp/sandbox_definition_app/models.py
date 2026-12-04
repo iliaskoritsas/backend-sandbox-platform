@@ -60,7 +60,7 @@ class Definition(models.Model):
         ordering = ['id']
         constraints = [
             models.UniqueConstraint(
-                fields=['url', 'rev', 'organization'],
+                fields=['url', 'rev', 'organization', 'name'],
                 name='unique_definition_per_org',
             ),
         ]

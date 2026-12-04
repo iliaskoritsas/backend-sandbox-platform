@@ -591,7 +591,7 @@ class AllocationStackStageHandler(StackStageHandler):
         stack_name = allocation_unit.get_stack_name()
         pool = allocation_unit.pool
         definition = pool.definition
-        top_def = definitions.get_definition(definition.url, pool.rev_sha, settings.CRCZP_CONFIG)
+        top_def = definitions.get_definition(definition.url, pool.rev_sha, settings.CRCZP_CONFIG, definition_obj=definition)
         definitions.validate_build_requirements(top_def)
         try:
             self.process = self._client.create_stack(

@@ -73,7 +73,7 @@ def create_pool(data: dict[str, Any], created_by: User | None) -> Pool:
     serializer.is_valid(raise_exception=True)
 
     client = utils.get_terraform_client()
-    top_def = definitions.get_definition(definition.url, rev_sha, settings.CRCZP_CONFIG)
+    top_def = definitions.get_definition(definition.url, rev_sha, settings.CRCZP_CONFIG, definition_obj=definition)
     definitions.validate_build_requirements(top_def)
     definitions.validate_topology_definition(top_def)
     containers = definitions.get_containers(definition.url, rev_sha, settings.CRCZP_CONFIG)
@@ -163,7 +163,7 @@ def validate_hardware_usage_of_sandboxes(pool: Pool, count: int) -> None:
     """
     try:
         top_def = definitions.get_definition(
-            pool.definition.url, pool.rev_sha, settings.CRCZP_CONFIG
+            pool.definition.url, pool.rev_sha, settings.CRCZP_CONFIG, definition_obj=pool.definition
         )
         client = utils.get_terraform_client()
         topology_instance = client.get_topology_instance(top_def)
@@ -323,16 +323,17 @@ def get_management_ssh_access(pool: Pool) -> io.BytesIO:
     return in_memory_zip_file
 
 
-def _get_hardware_usage(url: str, rev: str) -> HardwareUsage | None:
+def _get_hardware_usage(url: str, rev: str, definition_obj: Definition | None = None) -> HardwareUsage | None:
     """
     Get Heat Stack hardware usage calculated from topology definition.
 
     :param url: URL of git repository from which topology definition is downloaded
     :param rev: Revision of git repository
+    :param definition_obj: Optional Definition for managed-path resolution.
     :return: Hardware usage or None if error occurs.
     """
     try:
-        top_def = definitions.get_definition(url, rev, settings.CRCZP_CONFIG)
+        top_def = definitions.get_definition(url, rev, settings.CRCZP_CONFIG, definition_obj=definition_obj)
         client = utils.get_terraform_client()
         client.validate_topology_definition(top_def)
         top_instance = client.get_topology_instance(top_def)
@@ -360,7 +361,7 @@ def get_hardware_usage_of_sandbox(pool: Pool) -> HardwareUsage | None:
 
     hardware_usage = cache.get(get_cache_key(pool), sentinel)
     if hardware_usage is sentinel:
-        hardware_usage = _get_hardware_usage(definition.url, definition.rev)
+        hardware_usage = _get_hardware_usage(definition.url, definition.rev, definition_obj=definition)
 
     limits = cache.get(PROJECT_LIMITS_CACHE_IDENTIFIER, sentinel)
     if limits is sentinel:

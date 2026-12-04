@@ -29,6 +29,7 @@ from crczp.sandbox_common_lib.swagger_typing import (
 from crczp.sandbox_definition_app import serializers
 from crczp.sandbox_definition_app.lib import definitions
 from crczp.sandbox_definition_app.lib.definition_providers import DefinitionProvider
+from crczp.sandbox_definition_app.lib.managed_definitions import delete_managed_definition
 from crczp.sandbox_definition_app.models import Definition
 from crczp.sandbox_instance_app import serializers as instance_serializers
 from crczp.sandbox_instance_app.lib import sandboxes
@@ -97,11 +98,17 @@ class DefinitionDetailDeleteView(OrgScopedMixin, generics.RetrieveDestroyAPIView
     get: Retrieve the definition.
     delete: Delete the definition.
     There can't exist a pool associated with this definition or delete fails.
+    If the definition lives in the platform-managed repo, the git file is also removed.
     """
 
     queryset = Definition.objects.all()
     serializer_class = serializers.DefinitionSerializer
     lookup_url_kwarg = 'definition_id'
+
+    @override
+    def perform_destroy(self, instance: Definition) -> None:
+        delete_managed_definition(instance)
+        instance.delete()
 
 
 @extend_schema(
@@ -162,7 +169,7 @@ class DefinitionTopologyView(OrgScopedMixin, generics.RetrieveAPIView[Any]):
     def get_object(self) -> Any:
         definition = super().get_object()
         topology_definition = definitions.get_definition(
-            definition.url, definition.rev, settings.CRCZP_CONFIG
+            definition.url, definition.rev, settings.CRCZP_CONFIG, definition_obj=definition
         )
         containers = definitions.get_containers(
             definition.url, definition.rev, settings.CRCZP_CONFIG
@@ -267,7 +274,7 @@ class DefinitionRolesView(OrgScopedMixin, APIView):
         provider = definitions.get_def_provider(definition.url, settings.CRCZP_CONFIG)
         rev_sha = provider.get_rev_sha(rev)
         topology_definition = definitions.get_definition(
-            definition.url, rev_sha, settings.CRCZP_CONFIG
+            definition.url, rev_sha, settings.CRCZP_CONFIG, definition_obj=definition
         )
         roles = sorted(topology_definition.get_declared_roles())
         return Response(

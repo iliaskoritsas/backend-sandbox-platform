@@ -93,7 +93,7 @@ def get_topology_definition_and_containers(
     pool = sandbox.allocation_unit.pool
     definition = pool.definition
     return definitions.get_definition(
-        definition.url, pool.rev_sha, settings.CRCZP_CONFIG
+        definition.url, pool.rev_sha, settings.CRCZP_CONFIG, definition_obj=definition
     ), definitions.get_containers(definition.url, pool.rev_sha, settings.CRCZP_CONFIG)
 
 
@@ -141,7 +141,7 @@ def generate_role_keypairs(sandbox: Sandbox, pool: Pool) -> None:
     A role already holding a row (same sandbox, same role) is left untouched, so
     a rerun for a sandbox partway through generation is safe.
     """
-    top_def = definitions.get_definition(pool.definition.url, pool.rev_sha, settings.CRCZP_CONFIG)
+    top_def = definitions.get_definition(pool.definition.url, pool.rev_sha, settings.CRCZP_CONFIG, definition_obj=pool.definition)
     keypairs = []
     for role in top_def.get_declared_roles():
         pri_key, pub_key = utils.generate_ssh_keypair()

@@ -5,6 +5,7 @@ Definition Service module for Definition management.
 import io
 import os
 import re
+import time
 from typing import TextIO
 
 import structlog
@@ -24,7 +25,7 @@ from crczp.sandbox_definition_app.lib.definition_providers import (
     GitHubProvider,
     GitlabProvider,
 )
-from crczp.sandbox_definition_app.models import Definition
+from crczp.sandbox_definition_app.models import Definition, PlatformSettings
 from crczp.topology_definition.image_naming import image_name_replace
 from crczp.topology_definition.models import DockerContainers, Host, TopologyDefinition, Volume
 from crczp.topology_definition.yaml_model import YamlModelError
@@ -36,6 +37,37 @@ DOCKER_CONTAINERS_FILENAME = 'containers.yml'
 DOCKERFILE_FILENAME = 'Dockerfile'
 VARIABLES_FILENAME = 'variables.yml'
 EBS_SNAPSHOT_ID = re.compile(r'snap-([0-9a-f]{8}|[0-9a-f]{17})')
+
+
+_managed_repo_url_cache: tuple[float, str] | None = None
+_MANAGED_URL_TTL = 60.0
+
+
+def _get_managed_repo_url() -> str:
+    global _managed_repo_url_cache
+    now = time.monotonic()
+    if _managed_repo_url_cache is not None and now - _managed_repo_url_cache[0] < _MANAGED_URL_TTL:
+        return _managed_repo_url_cache[1]
+    url = PlatformSettings.load().managed_repo_url
+    _managed_repo_url_cache = (now, url)
+    return url
+
+
+def _topology_file_path(definition: Definition | None) -> str:
+    """Return the in-repo path to topology.yml for a Definition.
+
+    Branch-based managed definitions (rev != 'main') have topology.yml at the
+    repo root on their branch. Legacy managed definitions still on rev='main'
+    use the old ``{org}/{name}/topology.yml`` sub-directory path. Regular
+    (non-managed) definitions always use the repo root.
+    """
+    if definition is not None:
+        managed_url = _get_managed_repo_url()
+        if managed_url and definition.url == managed_url:
+            if definition.rev == 'main':
+                return f'{definition.organization}/{definition.name}/{SANDBOX_DEFINITION_FILENAME}'
+            return SANDBOX_DEFINITION_FILENAME
+    return SANDBOX_DEFINITION_FILENAME
 
 
 def create_definition(
@@ -120,7 +152,9 @@ def load_docker_containers(stream: TextIO) -> DockerContainers:
 
 
 def get_definition(
-    url: str, rev: str, config: CrczpConfiguration, *, force_refresh: bool = False
+    url: str, rev: str, config: CrczpConfiguration, *,
+    force_refresh: bool = False,
+    definition_obj: Definition | None = None,
 ) -> TopologyDefinition:
     """Get sandbox definition file content as TopologyDefinition.
 
@@ -128,28 +162,29 @@ def get_definition(
     :param rev: Revision of the repository
     :param config: CrczpConfiguration
     :param force_refresh: Skip the cache read and fetch fresh, still refreshing the cache entry
+    :param definition_obj: Optional Definition model; when provided, managed
+        definitions resolve to the correct sub-path automatically.
     :return: Topology definition
     :raise: GitError if GIT error occurs, ValidationError if definition is incorrect
     """
+    topo_path = _topology_file_path(definition_obj)
     cache = caches['topology_cache']
     provider = get_def_provider(url, config)
     rev_sha = provider.get_rev_sha(rev)
-    # The cache holds pickled TopologyDefinitions; the suffix changes with their class layout
-    # (v2: pydantic models), so a pickle of an older layout is never read back.
-    cache_key = f'definition-{url}-rev-sha-{rev_sha}-topology-v2'
+    cache_key = f'definition-{url}-rev-sha-{rev_sha}-{topo_path}-v2'
     if not force_refresh:
         top_def = cache.get(cache_key, None)
         if top_def is not None:
             return top_def
 
     try:
-        definition = provider.get_file(SANDBOX_DEFINITION_FILENAME, rev_sha)
+        file_content = provider.get_file(topo_path, rev_sha)
     except exceptions.GitError as ex:
         raise exceptions.GitError(
-            f'Failed to get sandbox definition file {SANDBOX_DEFINITION_FILENAME}.\n' + str(ex)
+            f'Failed to get sandbox definition file {topo_path}.\n' + str(ex)
         ) from ex
 
-    top_def = load_definition(io.StringIO(definition))
+    top_def = load_definition(io.StringIO(file_content))
     validate_topology_definition(top_def)
     cache.set(cache_key, top_def)
     return top_def
