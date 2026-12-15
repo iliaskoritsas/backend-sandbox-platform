@@ -12,7 +12,6 @@ from typing import Any
 
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
-from rest_framework.validators import UniqueTogetherValidator
 
 from crczp.sandbox_common_lib.serializers import UserSerializer
 from crczp.sandbox_definition_app import models
@@ -27,14 +26,13 @@ class DefinitionSerializer(serializers.ModelSerializer['models.Definition']):
         """Meta options for DefinitionSerializer."""
 
         model = models.Definition
-        fields = ('id', 'name', 'url', 'rev', 'created_by', 'organization')
-        read_only_fields: tuple[str, ...] = ('id', 'name', 'created_by', 'organization')
-        validators = [
-            UniqueTogetherValidator(
-                queryset=models.Definition.objects.all(),
-                fields=['url', 'rev', 'organization'],
-            )
-        ]
+        fields = ('id', 'name', 'url', 'rev', 'created_by', 'organization', 'shared', 'copied_from')
+        read_only_fields: tuple[str, ...] = (
+            'id', 'name', 'created_by', 'organization', 'shared', 'copied_from',
+        )
+        # Uniqueness depends on the owner (organization or shared catalogue), which is
+        # never client input; it is checked where definitions are created.
+        validators: list[Any] = []
 
     @extend_schema_field(field=UserSerializer())
     @staticmethod
@@ -49,7 +47,7 @@ class DefinitionSerializerCreate(DefinitionSerializer):
     class Meta(DefinitionSerializer.Meta):  # pylint: disable=too-few-public-methods
         """Meta options for DefinitionSerializerCreate."""
 
-        read_only_fields: tuple[str, ...] = ('id',)
+        read_only_fields: tuple[str, ...] = ('id', 'organization', 'shared', 'copied_from')
 
 
 class DefinitionRevSerializer(serializers.Serializer[Any]):

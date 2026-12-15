@@ -19,6 +19,7 @@ from crczp.cloud_commons import (
     CrczpException,
     HardwareUsage,
     StackCreationFailed,
+    StackNotReady,
 )
 from crczp.sandbox_common_lib import exceptions, utils
 from crczp.sandbox_definition_app.lib import definitions
@@ -301,21 +302,41 @@ def validate_training_access_token(pool: Pool, training_access_token: str | None
 
 
 def get_management_ssh_access(pool: Pool) -> io.BytesIO:
-    """Get management SSH access files."""
+    """
+    Get management SSH access files: the pool's key pair and an SSH config of each sandbox.
+
+    Sandboxes whose machines are not created, as they are still building or their build failed,
+    have no config; they are listed in a text file instead.
+    """
     ssh_access_name = f'pool-id-{pool.id}'
     private_key_name = f'{ssh_access_name}-management-key'
     public_key_name = f'{private_key_name}.pub'
 
+    unavailable_ids: list[str] = []
     in_memory_zip_file = io.BytesIO()
     with zipfile.ZipFile(in_memory_zip_file, 'w', zipfile.ZIP_DEFLATED) as zip_file:
         for sandbox in get_sandboxes_in_pool(pool):
             tmp = f'{ssh_access_name}-sandbox-id-{sandbox.id}-management'
             ssh_config_name = f'{tmp}-config'
 
-            ssh_config = sandboxes.get_management_sshconfig(sandbox, f'~/.ssh/{private_key_name}')
+            try:
+                ssh_config = sandboxes.get_management_sshconfig(
+                    sandbox, f'~/.ssh/{private_key_name}'
+                )
+            except StackNotReady as exc:
+                LOG.warning('management_sshconfig_skipped', sandbox_id=sandbox.id, reason=str(exc))
+                unavailable_ids.append(sandbox.id)
+                continue
 
             zip_file.writestr(ssh_config_name, ssh_config.serialize())
 
+        if unavailable_ids:
+            zip_file.writestr(
+                f'{ssh_access_name}-sandboxes-without-config.txt',
+                'These sandboxes have no SSH config, because their machines have not been created. '
+                'Download the files again once they are built.\n\n'
+                + ''.join(f'{sandbox_id}\n' for sandbox_id in unavailable_ids),
+            )
         zip_file.writestr(private_key_name, pool.private_management_key)
         zip_file.writestr(public_key_name, pool.public_management_key)
 

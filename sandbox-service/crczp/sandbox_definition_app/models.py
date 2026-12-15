@@ -50,8 +50,23 @@ class Definition(models.Model):
     organization = models.CharField(
         max_length=100,
         db_index=True,
+        null=True,
+        blank=True,
         default='legacy',
-        help_text='Organization ID from Keycloak org_id claim.',
+        help_text='Organization ID from Keycloak org_id claim. NULL for shared definitions.',
+    )
+    shared = models.BooleanField(
+        default=False,
+        db_index=True,
+        help_text='Shared catalogue definition: visible to every organization, editable by admins only.',
+    )
+    copied_from = models.ForeignKey(
+        'self',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='copies',
+        help_text='The definition this one was copied from, if any.',
     )
 
     class Meta:  # pylint: disable=too-few-public-methods
@@ -63,7 +78,25 @@ class Definition(models.Model):
                 fields=['url', 'rev', 'organization', 'name'],
                 name='unique_definition_per_org',
             ),
+            # NULLs are distinct in the constraint above, so shared rows need their own.
+            models.UniqueConstraint(
+                fields=['url', 'rev', 'name'],
+                condition=models.Q(shared=True),
+                name='unique_shared_definition',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(shared=True, organization__isnull=True)
+                    | models.Q(shared=False, organization__isnull=False)
+                ),
+                name='shared_xor_organization',
+            ),
         ]
+
+    @staticmethod
+    def owner_fields(org_id: str | None) -> dict:
+        """Field values for a definition owned by ``org_id``; None means the shared catalogue."""
+        return {'organization': org_id, 'shared': org_id is None}
 
     @override
     def __str__(self) -> str:

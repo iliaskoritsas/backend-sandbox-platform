@@ -17,6 +17,7 @@ from crczp.cloud_commons import (
     Image,
     StackNameScheme,
     StackNotFound,
+    StackNotReady,
     TopologyInstance,
     TransformationConfiguration,
 )
@@ -568,11 +569,16 @@ class CrczpTerraformClientManager:  # pylint: disable=too-many-public-methods
 
         :param stack_name: The name of stack
         :return: The list of dictionaries containing resources
+        :raise StackNotReady: if the stack has no state, as nothing was created yet
         """
         self._pull_terraform_state(stack_name)
         stack_dir = self.get_stack_dir(stack_name)
         with open(os.path.join(stack_dir, TERRAFORM_STATE_FILE_NAME), encoding='utf-8') as file:
-            return list(filter(lambda res: res['mode'] == 'managed', json.load(file)['resources']))
+            state = file.read()
+        # `tofu state pull` prints nothing for a workspace without a state.
+        if not state.strip():
+            raise StackNotReady(f'Stack {stack_name} has no resources yet.')
+        return [res for res in json.loads(state)['resources'] if res['mode'] == 'managed']
 
     def get_resource_dict(self, stack_name: str) -> dict[str, Any]:
         """
@@ -669,6 +675,7 @@ class CrczpTerraformClientManager:  # pylint: disable=too-many-public-methods
         :param stack_name: The name of stack
         :param topology_instance: The TopologyInstance
         :return: TopologyInstance with additional properties
+        :raise StackNotReady: if some of the ports have not been created
         """
         topology_instance.name = stack_name
         list_of_resources = self.list_stack_resources(stack_name)
@@ -676,13 +683,17 @@ class CrczpTerraformClientManager:  # pylint: disable=too-many-public-methods
             res['name']: res for res in list_of_resources if res['type'] in PORT_RESOURCE_TYPES
         }
 
-        man_out_port_dict = resources_dict[f'{stack_name}-{self.trc.man_out_port}']['instances'][0][
-            'attributes'
-        ]
+        def get_port_attributes(name: str) -> dict[str, Any]:
+            port = resources_dict.get(f'{stack_name}-{name}')
+            if port is None or not port['instances']:
+                raise StackNotReady(f'Port {name} of stack {stack_name} has not been created.')
+            return port['instances'][0]['attributes']
+
+        man_out_port_dict = get_port_attributes(self.trc.man_out_port)
         topology_instance.ip = self.cloud_client.get_private_ip(man_out_port_dict)
 
         for link in topology_instance.get_links():
-            port_dict = resources_dict[f'{stack_name}-{link.name}']['instances'][0]['attributes']
+            port_dict = get_port_attributes(link.name)
             link.ip = self.cloud_client.get_private_ip(port_dict)
             link.mac = port_dict['mac_address']
 

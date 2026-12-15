@@ -29,6 +29,12 @@ class StackNotFound(StackException):
     """
 
 
+class StackNotReady(StackException):
+    """
+    This exception is raised if the cloud resources of a stack have not been created (yet).
+    """
+
+
 class InvalidTopologyDefinition(CrczpException):
     """
     This exception is raised if topology definition cannot be transformed.

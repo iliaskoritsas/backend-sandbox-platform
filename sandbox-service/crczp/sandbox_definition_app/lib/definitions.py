@@ -15,6 +15,7 @@ from django.contrib.auth.models import User
 from django.core.cache import caches
 from generator.var_object import Variable
 
+from crczp.cloud_commons import Image
 from crczp.sandbox_ansible_app.lib.inventory import DefaultAnsibleHostsGroups
 from crczp.sandbox_common_lib import exceptions, git_config, utils
 from crczp.sandbox_common_lib.common_cloud import list_images
@@ -74,14 +75,15 @@ def create_definition(
     url: str,
     created_by: User | None,
     rev: str = 'master',
-    organization: str = 'legacy',
+    organization: str | None = 'legacy',
 ) -> Definition:
     """Validates and creates a new definition in database.
 
     :param url: URL of sandbox definition Git repository
     :param created_by: User creating sandbox definition
     :param rev: Revision of the repository
-    :param organization: Organization ID from Keycloak org_id claim
+    :param organization: Organization ID from Keycloak org_id claim, or None for a
+        shared catalogue definition
     :return: New definition instance
     """
     force_refresh = (
@@ -100,13 +102,16 @@ def create_definition(
         data={'name': top_def.name, 'url': url, 'rev': rev}
     )
     if not serializer.is_valid():
-        if str(serializer.errors).find("code='unique'") != -1:
-            error_message = 'Error: Definition with these parameters already exists'
-        else:
-            error_message = f'Unknown error: {serializer.errors}'
-
-        raise exceptions.ValidationError(error_message)
-    return serializer.save(created_by=created_by, organization=organization)
+        raise exceptions.ValidationError(f'Unknown error: {serializer.errors}')
+    # Uniqueness is per owner (an organization, or the shared catalogue), matching the
+    # model constraints; the serializer cannot check it because the owner is not input.
+    if Definition.objects.filter(
+        url=url, rev=rev, name=top_def.name, **Definition.owner_fields(organization),
+    ).exists():
+        raise exceptions.ValidationError('Error: Definition with these parameters already exists')
+    return serializer.save(
+        created_by=created_by, **Definition.owner_fields(organization),
+    )
 
 
 def load_definition(stream: TextIO) -> TopologyDefinition:
@@ -297,6 +302,17 @@ def validate_network_forwarding_enabled(topology_definition: TopologyDefinition)
         )
 
 
+def _list_images_with(names: set[str]) -> list[Image]:
+    """
+    Return the cached image list, refetched once if any of ``names`` is missing from it, so that
+    images uploaded after the list was cached are found.
+    """
+    images = list_images()
+    if names <= {image.name for image in images}:
+        return images
+    return list_images(cached=False)
+
+
 def validate_volumes(topology_definition: TopologyDefinition) -> None:
     """
     Validates that the images (OpenStack) or snapshots (AWS) of host volumes exist and that no
@@ -308,10 +324,13 @@ def validate_volumes(topology_definition: TopologyDefinition) -> None:
     hosts = [(host, volumes) for host in topology_definition.hosts if (volumes := host.volumes)]
     if not hosts:
         return
-    min_disks = {image.name: image.min_disk or 0 for image in list_images()}
     extra_images = {
         volume.image for _, volumes in hosts for volume in volumes[1:] if volume.image is not None
     }
+    image_names = {host.base_box.image for host, _ in hosts}
+    if not settings.AWS_PROVIDER_CONFIGURED:
+        image_names |= extra_images
+    min_disks = {image.name: image.min_disk or 0 for image in _list_images_with(image_names)}
     if settings.AWS_PROVIDER_CONFIGURED:
         extra_sizes = _get_snapshot_sizes(extra_images)
         extra_source = 'size of snapshot'
@@ -389,7 +408,6 @@ def validate_topology_definition(topology_definition: TopologyDefinition) -> Non
 
     client = utils.get_terraform_client()
     terraform_flavors = client.get_flavors_dict()
-    terraform_images = [image.name for image in list_images()]
 
     used_flavors = [host.flavor for host in topology_definition.hosts] + [
         router.flavor for router in topology_definition.routers
@@ -398,6 +416,7 @@ def validate_topology_definition(topology_definition: TopologyDefinition) -> Non
     used_images = [host.base_box.image for host in topology_definition.hosts] + [
         router.base_box.image for router in topology_definition.routers
     ]
+    terraform_images = {image.name for image in _list_images_with(set(used_images))}
 
     for flavor in used_flavors:
         if flavor not in terraform_flavors:

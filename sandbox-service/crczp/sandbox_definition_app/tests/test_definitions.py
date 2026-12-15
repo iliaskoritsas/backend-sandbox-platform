@@ -356,6 +356,68 @@ class TestTopologyDefinitionValidation:
 BASE = 'debian-12-x86_64'
 
 
+class TestStaleImageList:
+    """Images uploaded after the image list was cached are found by the validation."""
+
+    @pytest.fixture
+    def list_images(self, mocker):
+        """Patch list_images so that only the fresh list contains the images the topology uses."""
+
+        def build(fresh_names):
+            def fake(cached=True):
+                images = []
+                for name in ['old-image'] if cached else fresh_names:
+                    images.append(mocker.Mock(min_disk=None))
+                    images[-1].name = name
+                return images
+
+            return mocker.patch(
+                'crczp.sandbox_definition_app.lib.definitions.list_images', side_effect=fake
+            )
+
+        return build
+
+    @pytest.fixture
+    def definition(self, get_terraform_client, correct_topology):  # pylint: disable=unused-argument
+        """Load the test topology."""
+        return definitions.load_definition(io.StringIO(correct_topology))
+
+    @staticmethod
+    def _used_images(definition):
+        return {node.base_box.image for node in [*definition.hosts, *definition.routers]}
+
+    def test_new_image_is_accepted(self, definition, list_images):
+        """An image missing from the cached list triggers one refetch and passes."""
+        mocked = list_images(self._used_images(definition))
+
+        definitions.validate_topology_definition(definition)
+
+        assert [call.kwargs for call in mocked.call_args_list] == [{}, {'cached': False}]
+
+    def test_missing_image_is_rejected(self, definition, list_images):
+        """An image missing from the fresh list too is rejected after one refetch."""
+        mocked = list_images(['another-image'])
+
+        with pytest.raises(exceptions.ValidationError, match='was not found'):
+            definitions.validate_topology_definition(definition)
+
+        assert mocked.call_count == 2
+
+    def test_cached_image_is_not_refetched(self, definition, mocker):
+        """No refetch happens when the cached list has every image."""
+        images = []
+        for name in self._used_images(definition):
+            images.append(mocker.Mock())
+            images[-1].name = name
+        mocked = mocker.patch(
+            'crczp.sandbox_definition_app.lib.definitions.list_images', return_value=images
+        )
+
+        definitions.validate_topology_definition(definition)
+
+        mocked.assert_called_once_with()
+
+
 class VolumeFixtures:
     """Fixtures for the volume image and size checks."""
 

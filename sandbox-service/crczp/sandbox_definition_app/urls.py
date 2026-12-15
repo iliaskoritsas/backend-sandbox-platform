@@ -22,6 +22,11 @@ urlpatterns = [
         name='definition-detail',
     ),
     path(
+        'definitions/<int:definition_id>/copy',
+        views.DefinitionCopyView.as_view(),
+        name='definition-copy',
+    ),
+    path(
         'definitions/<int:definition_id>/refs',
         views.DefinitionRefsListView.as_view(),
         name='definition-rev-list',
