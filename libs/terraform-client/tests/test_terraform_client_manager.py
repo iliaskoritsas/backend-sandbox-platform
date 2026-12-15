@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from crczp.cloud_commons import CrczpException, StackNameScheme
+from crczp.cloud_commons import CrczpException, StackNameScheme, StackNotReady
 from crczp.terraform_driver.terraform_client_elements import CrczpTerraformBackendType
 from crczp.terraform_driver.terraform_client_manager import CrczpTerraformClientManager
 from crczp.terraform_driver.terraform_exceptions import TerraformStateLocked, TerraformUnlockFailed
@@ -93,6 +93,43 @@ def test_get_enriched_topology_instance_ignores_non_port_with_port_name(
     assert result.ip == '10.0.0.1'
     assert link.ip == '10.0.0.2'
     assert link.mac == 'mac-1'
+
+
+@pytest.mark.parametrize(
+    'state',
+    [
+        [],
+        [_port('openstack_networking_port_v2', 'stack-man-out', 'mac-man', '10.0.0.1')],
+        [
+            _port('openstack_networking_port_v2', 'stack-man-out', 'mac-man', '10.0.0.1'),
+            {**_port('openstack_networking_port_v2', 'stack-link-1', '', ''), 'instances': []},
+        ],
+    ],
+)
+def test_get_enriched_topology_instance_raises_when_a_port_is_missing(manager, state) -> None:
+    """A stack that is only partly created is reported as not ready."""
+    manager.trc.man_out_port = 'man-out'
+    link = MagicMock()
+    link.name = 'link-1'
+    topology = MagicMock()
+    topology.get_links.return_value = [link]
+    with (
+        patch.object(manager, 'list_stack_resources', return_value=state),
+        pytest.raises(StackNotReady),
+    ):
+        manager.get_enriched_topology_instance('stack', topology)
+
+
+@pytest.mark.parametrize('pulled', ['', '\n'])
+def test_list_stack_resources_raises_without_a_state(tmp_path, pulled) -> None:
+    """A workspace whose pulled state is empty is reported as not ready."""
+    manager = CrczpTerraformClientManager(
+        str(tmp_path), MagicMock(), MagicMock(), None, MagicMock()
+    )
+    (tmp_path / 'stack').mkdir()
+    (tmp_path / 'stack' / 'terraform.tfstate').write_text(pulled, encoding='utf-8')
+    with patch.object(manager, '_pull_terraform_state'), pytest.raises(StackNotReady):
+        manager.list_stack_resources('stack')
 
 
 LOCK_ERROR_OUTPUT = """

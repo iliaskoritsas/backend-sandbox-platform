@@ -42,6 +42,9 @@ class StageOutputView(APIView):
     stage_attribute: ClassVar[str]
     outputs_attribute: ClassVar[str]
 
+    def get_queryset(self) -> QuerySet[Any]:
+        return self.__class__.queryset.all()
+
     def _get_stage(self, request_id: int) -> Any | None:
         """Return the stage of the request, or None when the request has not created it yet."""
         sandbox_request = utils.get_object_or_404(self.queryset.model, pk=request_id)

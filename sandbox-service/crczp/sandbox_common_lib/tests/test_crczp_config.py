@@ -92,25 +92,32 @@ class TestServiceConfigLoad:
         """The unmodified test config loads."""
         assert _load(TEST_CONFIG).app_config.openstack.auth_url == ''
 
-    def test_legacy_openstack_keys_name_new_paths(self):
-        """Flat os_* keys are rejected with one error naming each key's openstack.* path."""
+    def test_legacy_openstack_keys_move_under_openstack(self):
+        """ITI: flat os_* keys are moved to their openstack.* paths instead of being rejected."""
+        text = OPENSTACK_BLOCK.sub('', TEST_CONFIG, count=1)
         text = _with_app_setting(
             'os_auth_url: http://keystone\n'
             '    os_application_credential_id: cred-id\n'
             '    os_application_credential_secret: cred-secret\n'
-            '    os_console_type: novnc'
+            '    os_console_type: novnc',
+            text,
         )
-        with pytest.raises(
-            ImproperlyConfigured,
-            match=re.escape(
-                'OpenStack settings moved under `openstack:`: '
-                'os_auth_url -> openstack.auth_url, '
-                'os_application_credential_id -> openstack.application_credential_id, '
-                'os_application_credential_secret -> openstack.application_credential_secret, '
-                'os_console_type -> openstack.console_type\nstart:'
-            ),
-        ):
-            _load(text)
+
+        openstack = _load(text).app_config.openstack
+
+        assert openstack.auth_url == 'http://keystone'
+        assert openstack.application_credential_id == 'cred-id'
+        assert openstack.application_credential_secret == 'cred-secret'
+        assert openstack.console_type.value == 'novnc'
+
+    def test_legacy_openstack_key_joins_an_existing_openstack_block(self):
+        """ITI: a flat os_* key is added to an openstack block that lacks it."""
+        text = TEST_CONFIG
+        block = OPENSTACK_BLOCK.search(text).group(0)
+        assert not re.search(r'^\s+console_type:', block, re.MULTILINE)
+        text = _with_app_setting('os_console_type: serial', text)
+
+        assert _load(text).app_config.openstack.console_type.value == 'serial'
 
     def test_missing_openstack_block_gets_fresh_defaults_per_load(self):
         """Without an openstack block every load gets its own default OpenStackConfiguration."""

@@ -2771,6 +2771,7 @@ class TestSandboxVpnView:
         request = self.factory.get(f'/sandboxes/{sandbox.id}/vpn')
         request.user = AnonymousUser()
         view = SandboxVpnView()
+        view.request = request  # set by dispatch, which this direct call skips
         view.kwargs = {'sandbox_uuid': sandbox.id}
         return view.get(request)
 

@@ -5,7 +5,7 @@ from typing import Any, override
 import structlog
 from django.conf import settings
 from django.contrib.auth.models import User
-from django.db.models import ProtectedError
+from django.db.models import ProtectedError, Q
 from drf_spectacular.utils import (
     OpenApiParameter,
     OpenApiRequest,
@@ -20,6 +20,12 @@ from rest_framework.views import APIView
 
 from crczp.cloud_commons import UNIVERSAL_ROLES
 from crczp.sandbox_common_lib import exceptions, utils
+from crczp.sandbox_common_lib.org_context import (
+    get_org_id,
+    is_platform_admin,
+    resolve_definition_owner,
+)
+from crczp.sandbox_common_lib.org_scoping import OrgScopedMixin, SharedCatalogueScopedMixin
 from crczp.sandbox_common_lib.pagination import SortableViewMixin
 from crczp.sandbox_common_lib.swagger_typing import (
     DefinitionRequestSerializer,
@@ -28,6 +34,10 @@ from crczp.sandbox_common_lib.swagger_typing import (
 from crczp.sandbox_definition_app import serializers
 from crczp.sandbox_definition_app.lib import definitions
 from crczp.sandbox_definition_app.lib.definition_providers import DefinitionProvider
+from crczp.sandbox_definition_app.lib.managed_definitions import (
+    copy_definition,
+    delete_managed_definition,
+)
 from crczp.sandbox_definition_app.models import Definition
 from crczp.sandbox_instance_app import serializers as instance_serializers
 from crczp.sandbox_instance_app.lib import sandboxes
@@ -48,6 +58,13 @@ REPOSITORY_RESPONSE_PATTERNS = {
 }
 
 
+def _parse_bool(value: Any) -> bool:
+    """Parse a boolean from JSON or form data ('true'/'1' strings included)."""
+    if isinstance(value, str):
+        return value.strip().lower() in ('1', 'true', 'yes')
+    return bool(value)
+
+
 @extend_schema(
     methods=['GET'],
     responses={
@@ -56,8 +73,16 @@ REPOSITORY_RESPONSE_PATTERNS = {
         ),
         **{k: v for k, v in utils.ERROR_RESPONSES.items() if k in [401, 403, 500]},
     },
+    parameters=[
+        OpenApiParameter(
+            'shared', bool, required=False,
+            description='Only shared catalogue definitions (true) or only owned ones (false).',
+        ),
+    ],
 )
-class DefinitionListCreateView(SortableViewMixin, generics.ListCreateAPIView[Definition]):
+class DefinitionListCreateView(
+    SharedCatalogueScopedMixin, SortableViewMixin, generics.ListCreateAPIView[Definition]
+):
     """
     get: Retrieve a list of sandbox definitions.
     """
@@ -65,6 +90,14 @@ class DefinitionListCreateView(SortableViewMixin, generics.ListCreateAPIView[Def
     queryset = Definition.with_pool_count()
     serializer_class = serializers.DefinitionSerializer
     sortable_fields = ('id', 'name', 'url', 'rev', 'created_by_id')
+
+    @override
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        shared = self.request.query_params.get('shared')
+        if shared is not None:
+            queryset = queryset.filter(shared=_parse_bool(shared))
+        return queryset
 
     @extend_schema(
         request=OpenApiRequest(DefinitionRequestSerializer),
@@ -77,11 +110,15 @@ class DefinitionListCreateView(SortableViewMixin, generics.ListCreateAPIView[Def
     def post(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """
         Create a new sandbox definition. Optional parameter *rev* defaults to master.
+        Optional *shared* (admins only) puts it in the shared catalogue; an admin who
+        belongs to no organization always creates shared definitions.
         """
         url: str = request.data.get('url') or ''
         rev = request.data.get('rev', 'master')
         created_by = request.user if isinstance(request.user, User) else None
-        definition = definitions.create_definition(url, created_by, rev)
+        want_shared = _parse_bool(request.data.get('shared', False))
+        org_id = resolve_definition_owner(request, want_shared)
+        definition = definitions.create_definition(url, created_by, rev, organization=org_id)
         serializer = self.serializer_class(definition)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
@@ -97,11 +134,14 @@ class DefinitionListCreateView(SortableViewMixin, generics.ListCreateAPIView[Def
         **COMMON_RESPONSE_PATTERNS,
     },
 )
-class DefinitionDetailDeleteView(generics.RetrieveDestroyAPIView[Definition]):
+class DefinitionDetailDeleteView(
+    SharedCatalogueScopedMixin, generics.RetrieveDestroyAPIView[Definition]
+):
     """
     get: Retrieve the definition.
     delete: Delete the definition.
     There can't exist a pool associated with this definition or delete fails.
+    If the definition lives in the platform-managed repo, the git file is also removed.
     """
 
     queryset = Definition.with_pool_count()
@@ -119,6 +159,8 @@ class DefinitionDetailDeleteView(generics.RetrieveDestroyAPIView[Definition]):
                 f'{len(pool_ids)} pool(s) still use it (IDs: {", ".join(map(str, pool_ids))}). '
                 'Delete those pools first.'
             ) from exc
+        # Only after the row is gone: a refused delete must keep the definition's git branch.
+        delete_managed_definition(instance)
 
 
 @extend_schema(
@@ -131,7 +173,9 @@ class DefinitionDetailDeleteView(generics.RetrieveDestroyAPIView[Definition]):
         **REPOSITORY_RESPONSE_PATTERNS,
     },
 )
-class DefinitionRefsListView(SortableViewMixin, generics.ListAPIView[Any]):
+class DefinitionRefsListView(
+    SharedCatalogueScopedMixin, SortableViewMixin, generics.ListAPIView[Any]
+):
     """
     get: Retrieve a list of definition refs (branches and tags).
     """
@@ -144,7 +188,7 @@ class DefinitionRefsListView(SortableViewMixin, generics.ListAPIView[Any]):
     @override
     def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         def_id = self.kwargs.get('definition_id')
-        definition = utils.get_object_or_404(Definition, pk=def_id)
+        definition = self.get_object_for_org(Definition, pk=def_id)
         provider: DefinitionProvider = definitions.get_def_provider(
             definition.url, settings.CRCZP_CONFIG
         )
@@ -162,7 +206,7 @@ class DefinitionRefsListView(SortableViewMixin, generics.ListAPIView[Any]):
         **REPOSITORY_RESPONSE_PATTERNS,
     },
 )
-class DefinitionTopologyView(generics.RetrieveAPIView[Any]):
+class DefinitionTopologyView(SharedCatalogueScopedMixin, generics.RetrieveAPIView[Any]):
     """
     get: Retrieve topology visualisation data from TopologyDefinition
 
@@ -179,7 +223,7 @@ class DefinitionTopologyView(generics.RetrieveAPIView[Any]):
     def get_object(self) -> Any:
         definition = super().get_object()
         topology_definition = definitions.get_definition(
-            definition.url, definition.rev, settings.CRCZP_CONFIG
+            definition.url, definition.rev, settings.CRCZP_CONFIG, definition_obj=definition
         )
         containers = definitions.get_containers(
             definition.url, definition.rev, settings.CRCZP_CONFIG
@@ -194,7 +238,7 @@ class DefinitionTopologyView(generics.RetrieveAPIView[Any]):
     methods=['POST'],
     responses={201: serializers.LocalVariableSerializer(many=True), **REPOSITORY_RESPONSE_PATTERNS},
 )
-class LocalSandboxVariablesView(generics.CreateAPIView[Any]):
+class LocalSandboxVariablesView(OrgScopedMixin, generics.CreateAPIView[Any]):
     """View to generate and post variables for local sandboxes."""
 
     queryset = Definition.objects.all()
@@ -232,7 +276,7 @@ class LocalSandboxVariablesView(generics.CreateAPIView[Any]):
     methods=['GET'],
     responses={200: OpenApiResponse(description='Variables List'), **COMMON_RESPONSE_PATTERNS},
 )
-class DefinitionVariablesView(APIView):
+class DefinitionVariablesView(SharedCatalogueScopedMixin, APIView):
     """View to retrieve APG variable names from a definition."""
 
     queryset = Definition.objects.none()
@@ -241,7 +285,7 @@ class DefinitionVariablesView(APIView):
     def get(self, request: Request, *args: Any, **kwargs: Any) -> Response:  # pylint: disable=unused-argument
         """Retrieve APG variables from TopologyDefinition, empty list if variables.yml was not
         found."""
-        definition = utils.get_object_or_404(Definition, pk=kwargs.get('definition_id'))
+        definition = self.get_object_for_org(Definition, pk=kwargs.get('definition_id'))
         variable_names = []
         try:
             variables = definitions.get_variables(
@@ -270,7 +314,7 @@ class DefinitionVariablesView(APIView):
         **COMMON_RESPONSE_PATTERNS,
     },
 )
-class DefinitionRolesView(APIView):
+class DefinitionRolesView(SharedCatalogueScopedMixin, APIView):
     """View to retrieve the role names a definition declares, at a revision."""
 
     queryset = Definition.objects.none()
@@ -279,12 +323,12 @@ class DefinitionRolesView(APIView):
     # noinspection PyMethodMayBeStatic
     def get(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Return the definition's declared role names at the requested (or stored) revision."""
-        definition = utils.get_object_or_404(Definition, pk=kwargs.get('definition_id'))
+        definition = self.get_object_for_org(Definition, pk=kwargs.get('definition_id'))
         rev = request.query_params.get('rev') or definition.rev
         provider = definitions.get_def_provider(definition.url, settings.CRCZP_CONFIG)
         rev_sha = provider.get_rev_sha(rev)
         topology_definition = definitions.get_definition(
-            definition.url, rev_sha, settings.CRCZP_CONFIG
+            definition.url, rev_sha, settings.CRCZP_CONFIG, definition_obj=definition
         )
         roles = sorted(topology_definition.get_declared_roles())
         return Response(
@@ -293,4 +337,40 @@ class DefinitionRolesView(APIView):
                 'rev_sha': rev_sha,
                 'roles': roles,
             }).data
+        )
+
+
+@extend_schema(
+    methods=['POST'],
+    request=None,
+    responses={
+        201: OpenApiResponse(response=SandboxDefinitionSerializer, description='The copy'),
+        400: OpenApiResponse(
+            description='A definition with this name already exists in the organization'
+        ),
+        **COMMON_RESPONSE_PATTERNS,
+    },
+)
+class DefinitionCopyView(APIView):
+    """
+    post: Copy a shared catalogue definition into the caller's active organization.
+
+    The copy is an independent definition owned by the organization: it can be run
+    (pools, sandboxes) and, for managed definitions, edited there. It records the
+    source in *copied_from*.
+    """
+
+    permission_classes = [DesignerPermission | OrganizerPermission | AdminPermission]
+
+    def post(self, request: Request, *args: Any, **kwargs: Any) -> Response:  # pylint: disable=unused-argument
+        """Copy the definition into the caller's active organization."""
+        # Only shared definitions are offered for copying (admins may copy any); anything
+        # else stays invisible outside its organization.
+        scope = () if is_platform_admin(request) else (Q(shared=True),)
+        source = utils.get_object_or_404(Definition, *scope, pk=kwargs.get('definition_id'))
+        org_id = get_org_id(request)
+        created_by = request.user if isinstance(request.user, User) else None
+        definition = copy_definition(source, org_id=org_id, created_by=created_by)
+        return Response(
+            serializers.DefinitionSerializer(definition).data, status=status.HTTP_201_CREATED
         )

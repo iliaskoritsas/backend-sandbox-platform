@@ -577,6 +577,7 @@ class TestPoolLock:
         request.user = AnonymousUser()
 
         view = SandboxGetAndLockView()
+        view.request = request  # set by dispatch, which this direct call skips
         view.kwargs = {'pool_id': pool.id}
         response = view.get(request)
 
@@ -645,6 +646,7 @@ class TestPoolLock:
         request = self.get_and_lock_request(pool, training_access_token)
         request.user = AnonymousUser()
         view = SandboxGetAndLockView()
+        view.request = request  # set by dispatch, which this direct call skips
         view.kwargs = {'pool_id': pool.id}
 
         for _ in range(pool.max_size):

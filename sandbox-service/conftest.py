@@ -7,6 +7,33 @@ import pytest
 from django.conf import settings
 from rq import Queue as RQQueue
 
+# The organization stored rows default to (Definition.organization); test data lives there.
+DEFAULT_TEST_ORGANIZATION = 'legacy'
+
+
+@pytest.fixture(autouse=True)
+def default_organization_context(request, monkeypatch):
+    """Put callers without a token in the default organization (ITI multi-tenancy).
+
+    Upstream tests send requests with no token, or call views with no request at all, and
+    the organization scoping would refuse every one of them. A request that does carry a
+    token (a dict) is left alone, so the organization tests still see the real behaviour.
+    Mark a test ``real_org_context`` to turn this off.
+    """
+    if request.node.get_closest_marker('real_org_context'):
+        return
+
+    from crczp.sandbox_common_lib import org_context  # noqa: PLC0415
+
+    real_memberships = org_context._get_org_memberships  # noqa: SLF001
+
+    def memberships(drf_request):
+        if not isinstance(getattr(drf_request, 'auth', None), dict):
+            return [DEFAULT_TEST_ORGANIZATION]
+        return real_memberships(drf_request)
+
+    monkeypatch.setattr(org_context, '_get_org_memberships', memberships)
+
 
 @pytest.fixture(autouse=True)
 def fake_redis_for_integration(request, monkeypatch):

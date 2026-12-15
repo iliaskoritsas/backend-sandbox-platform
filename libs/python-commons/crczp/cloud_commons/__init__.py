@@ -21,6 +21,7 @@ from .exceptions import (
     StackCreationFailed,
     StackException,
     StackNotFound,
+    StackNotReady,
 )
 from .hcl import hcl_string
 from .topology_elements import MAN, Link, NetworkForwarding, NodeToNodeLinkPair, SecurityGroups
@@ -62,5 +63,6 @@ __all__ = [
     'StackCreationFailed',
     'StackException',
     'StackNotFound',
+    'StackNotReady',
     'Link',
 ]

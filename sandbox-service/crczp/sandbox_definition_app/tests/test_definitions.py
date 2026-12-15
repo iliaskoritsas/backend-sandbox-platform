@@ -243,6 +243,28 @@ class TestGetDefinition:
         provider.get_file.assert_called_once()
         assert cache.get(cache_key) == 'fresh-def'
 
+    def test_managed_save_evicts_the_cached_topology(self, mocker):
+        """Saving a managed definition evicts the exact key get_definition cached under."""
+        from crczp.sandbox_definition_app.lib import managed_definitions  # noqa: PLC0415
+
+        provider = mocker.MagicMock()
+        provider.get_rev_sha.side_effect = lambda rev: rev  # GitHub AGGRESSIVE mode
+        mocker.patch(
+            'crczp.sandbox_definition_app.lib.definitions.get_def_provider',
+            return_value=provider,
+        )
+        definition = mocker.MagicMock(
+            url='https://github.com/org/defs.git', rev='org-a/lab', organization='org-a',
+        )
+        definition.name = 'lab'
+        cache = caches['topology_cache']
+        cache.set(definitions.topology_cache_key(definition.url, definition.rev), 'old-def')
+        assert definitions.get_definition(definition.url, definition.rev, self.CFG) == 'old-def'
+
+        managed_definitions._invalidate_topology_cache(definition)  # noqa: SLF001
+
+        assert cache.get(definitions.topology_cache_key(definition.url, definition.rev)) is None
+
 
 class TestGetDefProvider:  # pylint: disable=too-few-public-methods
     """Tests for the get_def_provider factory function."""
@@ -354,6 +376,68 @@ class TestTopologyDefinitionValidation:
 
 
 BASE = 'debian-12-x86_64'
+
+
+class TestStaleImageList:
+    """Images uploaded after the image list was cached are found by the validation."""
+
+    @pytest.fixture
+    def list_images(self, mocker):
+        """Patch list_images so that only the fresh list contains the images the topology uses."""
+
+        def build(fresh_names):
+            def fake(cached=True):
+                images = []
+                for name in ['old-image'] if cached else fresh_names:
+                    images.append(mocker.Mock(min_disk=None))
+                    images[-1].name = name
+                return images
+
+            return mocker.patch(
+                'crczp.sandbox_definition_app.lib.definitions.list_images', side_effect=fake
+            )
+
+        return build
+
+    @pytest.fixture
+    def definition(self, get_terraform_client, correct_topology):  # pylint: disable=unused-argument
+        """Load the test topology."""
+        return definitions.load_definition(io.StringIO(correct_topology))
+
+    @staticmethod
+    def _used_images(definition):
+        return {node.base_box.image for node in [*definition.hosts, *definition.routers]}
+
+    def test_new_image_is_accepted(self, definition, list_images):
+        """An image missing from the cached list triggers one refetch and passes."""
+        mocked = list_images(self._used_images(definition))
+
+        definitions.validate_topology_definition(definition)
+
+        assert [call.kwargs for call in mocked.call_args_list] == [{}, {'cached': False}]
+
+    def test_missing_image_is_rejected(self, definition, list_images):
+        """An image missing from the fresh list too is rejected after one refetch."""
+        mocked = list_images(['another-image'])
+
+        with pytest.raises(exceptions.ValidationError, match='was not found'):
+            definitions.validate_topology_definition(definition)
+
+        assert mocked.call_count == 2
+
+    def test_cached_image_is_not_refetched(self, definition, mocker):
+        """No refetch happens when the cached list has every image."""
+        images = []
+        for name in self._used_images(definition):
+            images.append(mocker.Mock())
+            images[-1].name = name
+        mocked = mocker.patch(
+            'crczp.sandbox_definition_app.lib.definitions.list_images', return_value=images
+        )
+
+        definitions.validate_topology_definition(definition)
+
+        mocked.assert_called_once_with()
 
 
 class VolumeFixtures:

@@ -376,8 +376,10 @@ def created_by():
 @pytest.fixture
 def definition(created_by):
     """Fixture providing a sandbox Definition database object."""
+    # Its own name: database.yaml already holds 'test-def-name' with this url and rev, and a
+    # definition is unique per url, rev, organization and name.
     return Definition.objects.create(
-        name='test-def-name', url='test-def-url', rev='test-def-rev', created_by=created_by
+        name='test-def-fixture', url='test-def-url', rev='test-def-rev', created_by=created_by
     )
 
 
@@ -671,7 +673,11 @@ def make_user(sub: str, *levels: EndpointPermissionClass.AccessLevel) -> auth_mo
 
 def authenticate(request: Any, user: Any) -> Any:
     """Authenticate a factory request as the user, with their userinfo as request.auth."""
-    userinfo = {'sub': user.get_username().rpartition('|')[0]}
+    userinfo = {
+        'sub': user.get_username().rpartition('|')[0],
+        # ITI multi-tenancy: a member of the organization test data defaults to.
+        'organization': {'legacy': {}},
+    }
     # request.auth is whatever the authenticator returns; the stubs narrow it to DRF's Token.
     force_authenticate(request, user=user, token=cast(Any, userinfo))
     return request

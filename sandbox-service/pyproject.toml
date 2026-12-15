@@ -121,6 +121,7 @@ minversion = "6.0"
 addopts = "-ra -q"
 markers = [
     "integration: mark test as integration test requiring external services (e.g. Redis)",
+    "real_org_context: do not put token-less test callers in the default organization",
 ]
 testpaths = [
     "crczp/sandbox_ansible_app/tests",

@@ -16,7 +16,6 @@ from crczp.topology_definition.yaml_model import (
     YamlBool,
     YamlInt,
     YamlModel,
-    YamlModelError,
     YamlStr,
     positional_init,
 )
@@ -423,13 +422,37 @@ class CrczpConfiguration(YamlModel):
 
     @classmethod
     def _fix_node(cls, node: MappingNode) -> None:
-        """Reject the legacy flat OpenStack keys, naming where each one moved."""
-        legacy = [key_node for key_node, _ in node.value if key_node.value in LEGACY_OPENSTACK_KEYS]
-        if legacy:
-            moves = ', '.join(
-                f'{key.value} -> openstack.{LEGACY_OPENSTACK_KEYS[key.value]}' for key in legacy
+        """Auto-migrate legacy flat OpenStack keys into the openstack: section."""
+        # The loader is ruamel's, so the inserted nodes must be ruamel nodes too.
+        from ruamel.yaml.nodes import ScalarNode  # noqa: PLC0415
+
+        legacy_pairs = [(k, v) for k, v in node.value if k.value in LEGACY_OPENSTACK_KEYS]
+        if not legacy_pairs:
+            return
+
+        os_node = None
+        for key_node, val_node in node.value:
+            if key_node.value == 'openstack':
+                os_node = val_node
+                break
+
+        if os_node is None:
+            first_legacy = legacy_pairs[0][0]
+            os_node = MappingNode(
+                tag='tag:yaml.org,2002:map', value=[],
+                start_mark=first_legacy.start_mark, end_mark=first_legacy.end_mark,
             )
-            raise YamlModelError(f'OpenStack settings moved under `openstack:`: {moves}', legacy[0])
+            os_key = ScalarNode(tag='tag:yaml.org,2002:str', value='openstack',
+                                start_mark=first_legacy.start_mark, end_mark=first_legacy.end_mark)
+            node.value.append((os_key, os_node))
+
+        for key_node, val_node in legacy_pairs:
+            new_name = LEGACY_OPENSTACK_KEYS[key_node.value]
+            new_key = ScalarNode(tag='tag:yaml.org,2002:str', value=new_name,
+                                 start_mark=key_node.start_mark, end_mark=key_node.end_mark)
+            os_node.value.append((new_key, val_node))
+
+        node.value = [(k, v) for k, v in node.value if k.value not in LEGACY_OPENSTACK_KEYS]
 
     def _after_load(self, node: MappingNode) -> None:
         """Make the ProxyJump IdentityFile absolute."""

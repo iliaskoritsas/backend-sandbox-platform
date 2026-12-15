@@ -64,7 +64,11 @@ class JWTAccessTokenAuthentication(BearerTokenAuthentication):
         return cast(dict[str, Any], response.json())
 
     def _get_userinfo(self, token: bytes) -> dict[str, Any]:
-        issuer = self.extract_issuer(token)
+        jwt_claims = _decode_payload(token)
+        issuer = jwt_claims.get('iss', '')
+        if not isinstance(issuer, str):
+            raise AuthenticationFailed(_('Bearer token is not a valid JWT.'))
+        issuer = issuer.rstrip('/')
         LOG.debug('Issuer extracted from token.', issuer=issuer)
         allowed_issuers = {
             provider['issuer']: provider
@@ -88,7 +92,10 @@ class JWTAccessTokenAuthentication(BearerTokenAuthentication):
         response = requests.get(userinfo_endpoint, headers=http_headers, timeout=30)
         response.raise_for_status()
 
-        return cast(dict[str, Any], response.json())
+        userinfo = cast(dict[str, Any], response.json())
+        if 'organization' not in userinfo and 'organization' in jwt_claims:
+            userinfo['organization'] = jwt_claims['organization']
+        return userinfo
 
     def get_userinfo(self, token: bytes) -> dict[str, Any]:
         # Keyed by the whole token, so the cache only answers for a token the provider

@@ -26,13 +26,13 @@ from rest_framework.views import APIView
 
 from crczp.sandbox_common_lib import exceptions, stage_outputs, utils
 from crczp.sandbox_common_lib.netbird_client import get_client_management_url
+from crczp.sandbox_common_lib.org_scoping import OrgScopedMixin
 from crczp.sandbox_common_lib.pagination import SortableViewMixin
 from crczp.sandbox_common_lib.swagger_typing import (
     PoolRequestSerializer,
     PoolResponseSerializer,
     SandboxDefinitionSerializer,
 )
-from crczp.sandbox_common_lib.utils import get_object_or_404
 from crczp.sandbox_definition_app.lib import definitions
 from crczp.sandbox_definition_app.models import Definition
 from crczp.sandbox_definition_app.serializers import DefinitionSerializer
@@ -112,7 +112,7 @@ class GetOnlyPaginationSchema(AutoSchema):
         **{k: v for k, v in utils.ERROR_RESPONSES.items() if k in [401, 403, 500]},
     },
 )
-class PoolListCreateView(SortableViewMixin, generics.ListCreateAPIView[Any]):
+class PoolListCreateView(OrgScopedMixin, SortableViewMixin, generics.ListCreateAPIView[Any]):
     """
     get: Get a list of pools.
     """
@@ -122,6 +122,7 @@ class PoolListCreateView(SortableViewMixin, generics.ListCreateAPIView[Any]):
         Prefetch('definition', queryset=Definition.with_pool_count())
     )
     serializer_class = serializers.PoolSerializer
+    org_field = 'definition__organization'
     sortable_fields = (
         'id',
         'definition_id',
@@ -149,6 +150,12 @@ class PoolListCreateView(SortableViewMixin, generics.ListCreateAPIView[Any]):
         The key is then used as management key for this pool, which means that the management
          key-pair is the same for each sandbox in the pool.
         """
+        from crczp.sandbox_definition_app.models import Definition
+
+        definition_id = request.data.get('definition_id')
+        if definition_id is not None:
+            self.get_object_for_org(Definition, org_field='organization', pk=definition_id)
+
         created_by = request.user if isinstance(request.user, User) else None
         pool = pools.create_pool(request.data, created_by)
         serializer = self.serializer_class(pool)
@@ -156,7 +163,7 @@ class PoolListCreateView(SortableViewMixin, generics.ListCreateAPIView[Any]):
 
 
 @extend_schema(methods=['GET'], responses={200: PoolResponseSerializer, **POOL_RESPONSES})
-class PoolDetailDeleteUpdateView(generics.RetrieveDestroyAPIView[Any]):
+class PoolDetailDeleteUpdateView(OrgScopedMixin, generics.RetrieveDestroyAPIView[Any]):
     """
     get: Retrieve a pool.
     """
@@ -164,6 +171,7 @@ class PoolDetailDeleteUpdateView(generics.RetrieveDestroyAPIView[Any]):
     queryset = Pool.objects.all()
     serializer_class = serializers.PoolSerializer
     lookup_url_kwarg = 'pool_id'
+    org_field = 'definition__organization'
 
     @extend_schema(
         parameters=[
@@ -226,7 +234,7 @@ class PoolDetailDeleteUpdateView(generics.RetrieveDestroyAPIView[Any]):
 
 
 @extend_schema(methods=['GET'], responses={200: SandboxDefinitionSerializer, **SANDBOX_RESPONSES})
-class PoolDefinitionView(generics.RetrieveAPIView[Any]):
+class PoolDefinitionView(OrgScopedMixin, generics.RetrieveAPIView[Any]):
     """
     get: Retrieve the definition associated with a pool.
     """
@@ -234,6 +242,7 @@ class PoolDefinitionView(generics.RetrieveAPIView[Any]):
     queryset = Pool.objects.all()
     lookup_url_kwarg = 'pool_id'
     serializer_class = DefinitionSerializer
+    org_field = 'definition__organization'
 
     @override
     def get_object(self) -> Any:
@@ -257,24 +266,25 @@ class PoolDefinitionView(generics.RetrieveAPIView[Any]):
         **POOL_RESPONSES,
     },
 )
-class PoolLockListCreateView(SortableViewMixin, generics.ListCreateAPIView[Any]):
+class PoolLockListCreateView(OrgScopedMixin, SortableViewMixin, generics.ListCreateAPIView[Any]):
     """
     get: List locks for given pool.
     """
 
     serializer_class = serializers.PoolLockSerializer
     sortable_fields = ('id', 'pool_id')
+    org_field = 'pool__definition__organization'
 
     @override
     def get_queryset(self) -> QuerySet[Any, Any]:
         pool_id = self.kwargs.get('pool_id')
-        get_object_or_404(Pool, pk=pool_id)
+        self.get_object_for_org(Pool, org_field='definition__organization', pk=pool_id)
         return PoolLock.objects.filter(pool=pool_id)
 
     @override
     def post(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Lock given pool."""
-        pool = pools.get_pool(kwargs['pool_id'])
+        pool = self.get_object_for_org(Pool, org_field='definition__organization', pk=kwargs['pool_id'])
         training_access_token = request.data.get('training_access_token', None)
         lock = pools.lock_pool(pool, training_access_token)
         return Response(self.serializer_class(lock).data, status=status.HTTP_201_CREATED)
@@ -288,7 +298,7 @@ class PoolLockListCreateView(SortableViewMixin, generics.ListCreateAPIView[Any])
     methods=['DELETE'],
     responses={204: OpenApiResponse(description='No Content'), **SANDBOX_RESPONSES},
 )
-class PoolLockDetailDeleteView(generics.RetrieveDestroyAPIView[Any]):
+class PoolLockDetailDeleteView(OrgScopedMixin, generics.RetrieveDestroyAPIView[Any]):
     """
     get: Retrieve details about given lock.
     delete: Delete given lock.
@@ -297,6 +307,7 @@ class PoolLockDetailDeleteView(generics.RetrieveDestroyAPIView[Any]):
     queryset = PoolLock.objects.all()
     lookup_url_kwarg = 'lock_id'
     serializer_class = serializers.PoolLockSerializer
+    org_field = 'pool__definition__organization'
 
 
 @extend_schema(
@@ -309,18 +320,19 @@ class PoolLockDetailDeleteView(generics.RetrieveDestroyAPIView[Any]):
         **SANDBOX_RESPONSES,
     },
 )
-class PoolAllocationRequestListView(SortableViewMixin, generics.ListAPIView[Any]):
+class PoolAllocationRequestListView(OrgScopedMixin, SortableViewMixin, generics.ListAPIView[Any]):
     """
     get: List Allocation Request for this pool.
     """
 
     serializer_class = serializers.AllocationRequestSerializer
     sortable_fields = SANDBOX_REQUEST_SORTABLE_FIELDS
+    org_field = 'allocation_unit__pool__definition__organization'
 
     @override
     def get_queryset(self) -> QuerySet[Any, Any]:
         pool_id = self.kwargs.get('pool_id')
-        pool = get_object_or_404(Pool, pk=pool_id)
+        pool = self.get_object_for_org(Pool, org_field='definition__organization', pk=pool_id)
         return AllocationRequest.objects.filter(allocation_unit__in=pool.allocation_units.all())
 
 
@@ -354,18 +366,19 @@ class PoolAllocationRequestListView(SortableViewMixin, generics.ListAPIView[Any]
         **error_responses(400, 404),
     },
 )
-class PoolCleanupRequestsListCreateView(SortableViewMixin, generics.ListCreateAPIView[Any]):
+class PoolCleanupRequestsListCreateView(OrgScopedMixin, SortableViewMixin, generics.ListCreateAPIView[Any]):
     """
     get: List Cleanup Requests for this pool.
     """
 
     serializer_class = serializers.CleanupRequestSerializer
     sortable_fields = SANDBOX_REQUEST_SORTABLE_FIELDS
+    org_field = 'allocation_unit__pool__definition__organization'
 
     @override
     def get_queryset(self) -> QuerySet[Any, Any]:
         pool_id = self.kwargs.get('pool_id')
-        get_object_or_404(Pool, pk=pool_id)
+        self.get_object_for_org(Pool, org_field='definition__organization', pk=pool_id)
         return CleanupRequest.objects.filter(allocation_unit__pool_id=pool_id)
 
     @override
@@ -373,7 +386,7 @@ class PoolCleanupRequestsListCreateView(SortableViewMixin, generics.ListCreateAP
         """Deletes all sandboxes in the pool. With an optional parameter *force*,
         it forces the deletion."""
         pool_id = kwargs['pool_id']
-        get_object_or_404(Pool, pk=pool_id)
+        self.get_object_for_org(Pool, org_field='definition__organization', pk=pool_id)
         pool_units = SandboxAllocationUnit.objects.filter(pool_id=pool_id)
         force = request.GET.get('force', 'false') == 'true'
         skipped_unit_ids = sandbox_requests.create_cleanup_requests(pool_units, force)
@@ -383,11 +396,12 @@ class PoolCleanupRequestsListCreateView(SortableViewMixin, generics.ListCreateAP
         )
 
 
-class PoolCleanupRequestUnlockedCreateView(APIView):
+class PoolCleanupRequestUnlockedCreateView(OrgScopedMixin, APIView):
     """API view to create cleanup requests for unlocked sandboxes in a pool."""
 
     serializer_class = serializers.PoolCleanupRequestSerializer
     queryset = CleanupRequest.objects.none()
+    org_field = 'allocation_unit__pool__definition__organization'
 
     @extend_schema(
         parameters=[
@@ -413,7 +427,7 @@ class PoolCleanupRequestUnlockedCreateView(APIView):
         the deletion. Sandboxes trainees allocated for themselves are in use although they are
         not locked, so they are left alone."""
         pool_id = kwargs['pool_id']
-        get_object_or_404(Pool, pk=pool_id)
+        self.get_object_for_org(Pool, org_field='definition__organization', pk=pool_id)
         all_pool_units = SandboxAllocationUnit.objects.filter(
             pool_id=pool_id, created_by_sub__isnull=True
         )
@@ -430,11 +444,12 @@ class PoolCleanupRequestUnlockedCreateView(APIView):
         )
 
 
-class PoolCleanupRequestFailedCreateView(APIView):
+class PoolCleanupRequestFailedCreateView(OrgScopedMixin, APIView):
     """API view to create cleanup requests for failed sandboxes in a pool."""
 
     serializer_class = serializers.PoolCleanupRequestFailedSerializer
     queryset = CleanupRequest.objects.none()
+    org_field = 'allocation_unit__pool__definition__organization'
 
     @extend_schema(
         parameters=[
@@ -459,7 +474,7 @@ class PoolCleanupRequestFailedCreateView(APIView):
         """Deletes all failed sandboxes in a pool. With an optional parameter *force*, it forces
         the deletion."""
         pool_id = kwargs['pool_id']
-        get_object_or_404(Pool, pk=pool_id)
+        self.get_object_for_org(Pool, org_field='definition__organization', pk=pool_id)
         all_pool_units = SandboxAllocationUnit.objects.filter(pool_id=pool_id)
         force = request.GET.get('force', 'false') == 'true'
         pool_units = [
@@ -478,17 +493,18 @@ class PoolCleanupRequestFailedCreateView(APIView):
     request=None,
     responses={201: serializers.PoolCancelAllocationsResultSerializer, **error_responses(404)},
 )
-class PoolCancelAllocationsView(APIView):
+class PoolCancelAllocationsView(OrgScopedMixin, APIView):
     """
     post: Cancel all allocations of the pool. Queued units are removed, running builds are
     stopped and then cleaned up. Ready sandboxes and units being cleaned up are left alone.
     """
 
     permission_classes = [OrganizerPermission | AdminPermission]
+    org_field = 'definition__organization'
 
     def post(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Cancel the allocations; answer one result per affected unit."""
-        pool = get_object_or_404(Pool, pk=kwargs['pool_id'])
+        pool = self.get_object_for_org(Pool, pk=kwargs['pool_id'])
         units = allocation_cancellation.cancel_pool_allocations(pool)
         return Response(
             serializers.PoolCancelAllocationsResultSerializer({'units': units}).data,
@@ -505,7 +521,7 @@ class PoolCancelAllocationsView(APIView):
         **SANDBOX_RESPONSES,
     }
 )
-class SandboxAllocationUnitListCreateView(SortableViewMixin, generics.ListCreateAPIView[Any]):
+class SandboxAllocationUnitListCreateView(OrgScopedMixin, SortableViewMixin, generics.ListCreateAPIView[Any]):
     """
     get: Get a list of Sandbox Allocation Units.
     """
@@ -515,10 +531,13 @@ class SandboxAllocationUnitListCreateView(SortableViewMixin, generics.ListCreate
     permission_classes = [DefaultModelPermission | TrainingAccessTokenPermission]
     trainee_self_service_methods = frozenset({'POST'})
     schema = GetOnlyPaginationSchema()
+    org_field = 'pool__definition__organization'
 
     @override
     def get_queryset(self) -> QuerySet[Any, Any]:
-        return SandboxAllocationUnit.objects.filter(pool_id=self.kwargs['pool_id'])
+        pool_id = self.kwargs['pool_id']
+        self.get_object_for_org(Pool, org_field='definition__organization', pk=pool_id)
+        return SandboxAllocationUnit.objects.filter(pool_id=pool_id)
 
     @extend_schema(
         parameters=[
@@ -568,7 +587,9 @@ class SandboxAllocationUnitListCreateView(SortableViewMixin, generics.ListCreate
           training without pre-allocated sandboxes. The token must be the one of the training
           that holds the pool, and the caller may have one active sandbox in the pool.
         """
-        pool = pools.get_pool(kwargs['pool_id'])
+        pool = self.get_object_for_org(
+            Pool, org_field='definition__organization', pk=kwargs['pool_id'],
+        )
         count_param = request.GET.get('count')
         count: int | None = None
         if count_param is not None:
@@ -633,7 +654,7 @@ class SandboxAllocationUnitListCreateView(SortableViewMixin, generics.ListCreate
         **POOL_RESPONSES,
     },
 )
-class SandboxAllocationUnitDetailUpdateView(generics.RetrieveAPIView[Any]):
+class SandboxAllocationUnitDetailUpdateView(OrgScopedMixin, generics.RetrieveAPIView[Any]):
     """get: Retrieve a Sandbox Allocation Unit. A trainee may retrieve a unit they allocated."""
 
     serializer_class = serializers.SandboxAllocationUnitSerializer
@@ -641,6 +662,7 @@ class SandboxAllocationUnitDetailUpdateView(generics.RetrieveAPIView[Any]):
     lookup_url_kwarg = 'unit_id'
     permission_classes = [DefaultModelPermission | AllocationUnitOwnerPermission]
     trainee_self_service_methods = frozenset({'GET'})
+    org_field = 'pool__definition__organization'
 
     def patch(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Partially update a sandbox allocation unit."""
@@ -662,7 +684,7 @@ class SandboxAllocationUnitDetailUpdateView(generics.RetrieveAPIView[Any]):
         **POOL_RESPONSES,
     },
 )
-class SandboxAllocationUnitByCreatorListView(generics.ListAPIView[Any]):
+class SandboxAllocationUnitByCreatorListView(OrgScopedMixin, generics.ListAPIView[Any]):
     """
     get: List the allocation units a trainee allocated for themselves, in all pools.
     A trainee may list only their own; the list is not paginated.
@@ -673,6 +695,7 @@ class SandboxAllocationUnitByCreatorListView(generics.ListAPIView[Any]):
     pagination_class = None
     permission_classes = [DefaultModelPermission | OwnCreatorSubQueryPermission]
     trainee_self_service_methods = frozenset({'GET'})
+    org_field = 'pool__definition__organization'
 
     @override
     def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
@@ -701,7 +724,7 @@ class SandboxAllocationUnitByCreatorListView(generics.ListAPIView[Any]):
         **SANDBOX_RESPONSES,
     },
 )
-class SandboxAllocationRequestView(generics.RetrieveAPIView[Any]):
+class SandboxAllocationRequestView(OrgScopedMixin, generics.RetrieveAPIView[Any]):
     """
     get: Retrieve a Sandbox Allocation Request for an Allocation Unit.
     Each Allocation Unit has exactly one Allocation Request.
@@ -711,6 +734,7 @@ class SandboxAllocationRequestView(generics.RetrieveAPIView[Any]):
     queryset = SandboxAllocationUnit.objects.all()
     lookup_url_kwarg = 'unit_id'
     serializer_class = serializers.AllocationRequestSerializer
+    org_field = 'pool__definition__organization'
 
     @override
     def get_object(self) -> Any:
@@ -733,20 +757,22 @@ class SandboxAllocationRequestView(generics.RetrieveAPIView[Any]):
         **SANDBOX_RESPONSES,
     },
 )
-class AllocationRequestDetailView(generics.RetrieveAPIView[Any]):
+class AllocationRequestDetailView(OrgScopedMixin, generics.RetrieveAPIView[Any]):
     """get: Retrieve a Sandbox Allocation Request."""
 
     queryset = AllocationRequest.objects.all()
     serializer_class = serializers.AllocationRequestSerializer
     lookup_url_kwarg = 'request_id'
+    org_field = 'allocation_unit__pool__definition__organization'
 
 
-class AllocationRequestCancelView(generics.GenericAPIView[Any]):
+class AllocationRequestCancelView(OrgScopedMixin, generics.GenericAPIView[Any]):
     """API view to cancel an allocation request."""
 
     serializer_class = serializers.AllocationRequestSerializer
     queryset = AllocationRequest.objects.all()
     lookup_url_kwarg = 'request_id'
+    org_field = 'allocation_unit__pool__definition__organization'
 
     @extend_schema(
         request=None,
@@ -775,7 +801,7 @@ class AllocationRequestCancelView(generics.GenericAPIView[Any]):
         **SANDBOX_RESPONSES,
     },
 )
-class SandboxCleanupRequestView(generics.RetrieveDestroyAPIView[Any], generics.CreateAPIView[Any]):  # pylint: disable=too-many-ancestors
+class SandboxCleanupRequestView(OrgScopedMixin, generics.RetrieveDestroyAPIView[Any], generics.CreateAPIView[Any]):  # pylint: disable=too-many-ancestors
     """API view to get, create, or delete a sandbox cleanup request.
 
     A trainee may get and create the cleanup request of a unit they allocated themselves.
@@ -786,6 +812,7 @@ class SandboxCleanupRequestView(generics.RetrieveDestroyAPIView[Any], generics.C
     serializer_class = serializers.CleanupRequestSerializer
     permission_classes = [DefaultModelPermission | AllocationUnitOwnerPermission]
     trainee_self_service_methods = frozenset({'GET', 'POST'})
+    org_field = 'pool__definition__organization'
 
     @override
     def get(self, request: Request, *args: Any, **kwargs: Any) -> Response:
@@ -841,12 +868,13 @@ class SandboxCleanupRequestView(generics.RetrieveDestroyAPIView[Any], generics.C
         return Response({}, status=status.HTTP_204_NO_CONTENT)
 
 
-class SandboxAllocationStagesRestartView(generics.GenericAPIView[Any]):
+class SandboxAllocationStagesRestartView(OrgScopedMixin, generics.GenericAPIView[Any]):
     """API view to restart failed sandbox allocation stages."""
 
     serializer_class = serializers.SandboxAllocationUnitSerializer
     queryset = SandboxAllocationUnit.objects.all()
     lookup_url_kwarg = 'unit_id'
+    org_field = 'pool__definition__organization'
 
     @extend_schema(
         responses={
@@ -874,20 +902,22 @@ class SandboxAllocationStagesRestartView(generics.GenericAPIView[Any]):
         **SANDBOX_RESPONSES,
     },
 )
-class CleanupRequestDetailView(generics.RetrieveAPIView[Any]):
+class CleanupRequestDetailView(OrgScopedMixin, generics.RetrieveAPIView[Any]):
     """get: Retrieve a Sandbox Cleanup Request."""
 
     serializer_class = serializers.CleanupRequestSerializer
     queryset = CleanupRequest.objects.all()
     lookup_url_kwarg = 'request_id'
+    org_field = 'allocation_unit__pool__definition__organization'
 
 
-class CleanupRequestCancelView(generics.GenericAPIView[Any]):
+class CleanupRequestCancelView(OrgScopedMixin, generics.GenericAPIView[Any]):
     """API view to cancel a cleanup request."""
 
     serializer_class = serializers.CleanupRequestSerializer
     queryset = CleanupRequest.objects.all()
     lookup_url_kwarg = 'request_id'
+    org_field = 'allocation_unit__pool__definition__organization'
 
     @extend_schema(
         request=None,
@@ -917,7 +947,7 @@ class CleanupRequestCancelView(generics.GenericAPIView[Any]):
         **error_responses(404),
     },
 )
-class TerraformAllocationStageDetailView(generics.RetrieveAPIView[Any]):
+class TerraformAllocationStageDetailView(OrgScopedMixin, generics.RetrieveAPIView[Any]):
     """
     get: Retrieve an `openstack` allocation stage.
     Null `status` and `status_reason` attributes mean, that stack does not have them;
@@ -928,6 +958,7 @@ class TerraformAllocationStageDetailView(generics.RetrieveAPIView[Any]):
     serializer_class = serializers.TerraformAllocationStageSerializer
     queryset = AllocationRequest.objects.all()
     lookup_url_kwarg = 'request_id'
+    org_field = 'allocation_unit__pool__definition__organization'
 
     @override
     def get_object(self) -> Any:
@@ -949,7 +980,7 @@ class TerraformAllocationStageDetailView(generics.RetrieveAPIView[Any]):
         **error_responses(404),
     },
 )
-class TerraformCleanupStageDetailView(generics.RetrieveAPIView[Any]):
+class TerraformCleanupStageDetailView(OrgScopedMixin, generics.RetrieveAPIView[Any]):
     """
     get: Retrieve an `openstack` Cleanup stage.
     A request whose stage is not created yet answers 404.
@@ -958,6 +989,7 @@ class TerraformCleanupStageDetailView(generics.RetrieveAPIView[Any]):
     serializer_class = serializers.TerraformCleanupStageSerializer
     queryset = CleanupRequest.objects.all()
     lookup_url_kwarg = 'request_id'
+    org_field = 'allocation_unit__pool__definition__organization'
 
     @override
     def get_object(self) -> Any:
@@ -968,20 +1000,30 @@ class TerraformCleanupStageDetailView(generics.RetrieveAPIView[Any]):
             raise Http404('The cleanup stage was not created yet.') from exc
 
 
-class TerraformAllocationStageOutputListView(stage_outputs.StageOutputView):
+class TerraformAllocationStageOutputListView(OrgScopedMixin, stage_outputs.StageOutputView):
     """get: Retrieve the output rows of a `Terraform` allocation stage."""
 
     queryset = AllocationRequest.objects.all()
     stage_attribute = 'stackallocationstage'
     outputs_attribute = 'terraform_outputs'
+    org_field = 'allocation_unit__pool__definition__organization'
+
+    def _get_stage(self, request_id: int) -> Any | None:
+        sandbox_request = self.get_object_for_org(self.queryset.model, pk=request_id)
+        return getattr(sandbox_request, self.stage_attribute, None)
 
 
-class TerraformCleanupStageOutputListView(stage_outputs.StageOutputView):
+class TerraformCleanupStageOutputListView(OrgScopedMixin, stage_outputs.StageOutputView):
     """get: Retrieve the output rows of a `Terraform` cleanup stage."""
 
     queryset = CleanupRequest.objects.all()
     stage_attribute = 'stackcleanupstage'
     outputs_attribute = 'terraform_outputs'
+    org_field = 'allocation_unit__pool__definition__organization'
+
+    def _get_stage(self, request_id: int) -> Any | None:
+        sandbox_request = self.get_object_for_org(self.queryset.model, pk=request_id)
+        return getattr(sandbox_request, self.stage_attribute, None)
 
 
 #########################################
@@ -998,19 +1040,22 @@ class TerraformCleanupStageOutputListView(stage_outputs.StageOutputView):
         **SANDBOX_RESPONSES,
     },
 )
-class PoolSandboxListView(SortableViewMixin, generics.ListAPIView[Any]):
+class PoolSandboxListView(OrgScopedMixin, SortableViewMixin, generics.ListAPIView[Any]):
     """API view to list all ready sandboxes in a pool."""
 
     serializer_class = serializers.SandboxSerializer
     permission_classes = [OrganizerPermission | AdminPermission]
     sortable_fields = ('id', 'allocation_unit_id', 'ready')
+    org_field = 'allocation_unit__pool__definition__organization'
 
     @override
     def get_queryset(self) -> QuerySet[Any, Any]:
         pool_id = self.kwargs.get('pool_id')
-        pool = get_object_or_404(Pool, pk=pool_id)
-        alloc_unit_ids = [unit.id for unit in pool.allocation_units.all()]
-        return Sandbox.objects.filter(allocation_unit_id__in=alloc_unit_ids, ready=True)
+        pool = self.get_object_for_org(Pool, org_field='definition__organization', pk=pool_id)
+        return Sandbox.objects.filter(
+            allocation_unit_id__in=pool.allocation_units.values_list('id', flat=True),
+            ready=True,
+        )
 
 
 GET_AND_LOCK_RESPONSES = {
@@ -1022,12 +1067,13 @@ GET_AND_LOCK_RESPONSES = {
 }
 
 
-class SandboxGetAndLockView(generics.RetrieveAPIView[Any]):
+class SandboxGetAndLockView(OrgScopedMixin, generics.RetrieveAPIView[Any]):
     """API view to retrieve an unlocked sandbox from a pool and lock it."""
 
     serializer_class = serializers.SandboxSerializer
     queryset = Sandbox.objects.filter(ready=True)  # To allow trainee to access training run!
     lookup_url_kwarg = 'pool_id'
+    org_field = 'allocation_unit__pool__definition__organization'
 
     @extend_schema(
         parameters=[
@@ -1049,7 +1095,7 @@ class SandboxGetAndLockView(generics.RetrieveAPIView[Any]):
         or 400 if there is no lock.
         """
         pool_id = self.kwargs.get('pool_id')
-        pool = get_object_or_404(Pool, id=pool_id)
+        pool = self.get_object_for_org(Pool, org_field='definition__organization', id=pool_id)
         pools.validate_training_access_token(pool, self._training_access_token(request))
 
         created_by = request.user if isinstance(request.user, User) else None
@@ -1103,13 +1149,14 @@ class SandboxGetAndLockByPathView(SandboxGetAndLockView):
         **SANDBOX_RESPONSES,
     },
 )
-class SandboxDetailView(generics.RetrieveAPIView[Any]):
+class SandboxDetailView(OrgScopedMixin, generics.RetrieveAPIView[Any]):
     """get: Retrieve a sandbox."""
 
     serializer_class = serializers.SandboxSerializer
     lookup_url_kwarg = 'sandbox_uuid'
     queryset = Sandbox.objects.filter(ready=True)
     permission_classes = [OrganizerPermission | AdminPermission]
+    org_field = 'allocation_unit__pool__definition__organization'
 
 
 @extend_schema(
@@ -1131,6 +1178,7 @@ class SandboxDetailView(generics.RetrieveAPIView[Any]):
     },
 )
 class SandboxAllocationUnitLockRetrieveCreateDestroyView(
+    OrgScopedMixin,
     generics.RetrieveDestroyAPIView[Any],
     generics.CreateAPIView[Any],  # pylint: disable=too-many-ancestors
 ):
@@ -1144,6 +1192,7 @@ class SandboxAllocationUnitLockRetrieveCreateDestroyView(
     serializer_class = serializers.SandboxLockSerializer
     permission_classes = [DefaultModelPermission | AllocationUnitOwnerPermission]
     trainee_self_service_methods = frozenset({'DELETE'})
+    org_field = 'pool__definition__organization'
 
     @override
     def get(self, request: Request, *args: Any, **kwargs: Any) -> Response:
@@ -1188,7 +1237,7 @@ class SandboxAllocationUnitLockRetrieveCreateDestroyView(
         **SANDBOX_RESPONSES,
     },
 )
-class SandboxTopologyView(generics.RetrieveAPIView[Any]):
+class SandboxTopologyView(OrgScopedMixin, generics.RetrieveAPIView[Any]):
     """
     get: Get topology data for given sandbox.
     Hosts specified as hidden are filtered out, but the network is still visible.
@@ -1197,6 +1246,7 @@ class SandboxTopologyView(generics.RetrieveAPIView[Any]):
     queryset = Sandbox.objects.filter(ready=True)
     lookup_url_kwarg = 'sandbox_uuid'
     serializer_class = serializers.TopologySerializer
+    org_field = 'allocation_unit__pool__definition__organization'
 
     @override
     def get_object(self) -> Any:
@@ -1220,12 +1270,13 @@ class SandboxTopologyView(generics.RetrieveAPIView[Any]):
         **SANDBOX_RESPONSES,
     },
 )
-class SandboxVMDetailView(generics.GenericAPIView[Any]):
+class SandboxVMDetailView(OrgScopedMixin, generics.GenericAPIView[Any]):
     """API view to retrieve VM details and perform actions on a VM in a sandbox."""
 
     queryset = Sandbox.objects.filter(ready=True)
     lookup_url_kwarg = 'sandbox_uuid'
     serializer_class = serializers.NodeSerializer
+    org_field = 'allocation_unit__pool__definition__organization'
 
     def get(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Retrieve a VM info.
@@ -1262,10 +1313,11 @@ class SandboxVMDetailView(generics.GenericAPIView[Any]):
         return sandbox
 
 
-class SandboxVMConsoleView(APIView):
+class SandboxVMConsoleView(OrgScopedMixin, APIView):
     """API view to get a console URL for a VM in a sandbox."""
 
     queryset = Sandbox.objects.none()
+    org_field = 'allocation_unit__pool__definition__organization'
 
     @extend_schema(responses={200: OpenApiResponse(description='Console URL'), **SANDBOX_RESPONSES})
     # noinspection PyMethodMayBeStatic
@@ -1273,7 +1325,7 @@ class SandboxVMConsoleView(APIView):
         """Get a console for given machine. It is active for 2 hours.
         But when the connection is active, it does not disconnect.
         """
-        sandbox = sandboxes.get_sandbox(kwargs['sandbox_uuid'])
+        sandbox = self.get_object_for_org(Sandbox, pk=kwargs['sandbox_uuid'], ready=True)
         console_url = nodes.get_console_url(sandbox, kwargs['vm_name'])
         return (
             Response({'url': console_url})
@@ -1283,10 +1335,11 @@ class SandboxVMConsoleView(APIView):
 
 
 @extend_schema(responses={200: OpenApiResponse(description='SSH Config File'), **SANDBOX_RESPONSES})
-class SandboxUserSSHAccessView(APIView):
+class SandboxUserSSHAccessView(OrgScopedMixin, APIView):
     """API view to generate SSH config and per-role keys for user access to a sandbox."""
 
     queryset = Sandbox.objects.none()
+    org_field = 'allocation_unit__pool__definition__organization'
 
     # noinspection PyMethodMayBeStatic
     def get(self, request: Request, *args: Any, **kwargs: Any) -> Response | HttpResponse:
@@ -1298,7 +1351,7 @@ class SandboxUserSSHAccessView(APIView):
         admits, or the flat key when the host declares no role. A privileged
         requester (organizer/admin) receives every declared role's key.
         """
-        sandbox = sandboxes.get_sandbox(kwargs['sandbox_uuid'])
+        sandbox = self.get_object_for_org(Sandbox, pk=kwargs['sandbox_uuid'], ready=True)
         users_roles = roles.resolve_users_roles(request, sandbox.allocation_unit.pool)
         in_memory_zip_file = sandboxes.get_user_ssh_access(sandbox, users_roles)
         response = HttpResponse(FileWrapper(in_memory_zip_file), content_type='application/zip')
@@ -1310,40 +1363,43 @@ class SandboxUserSSHAccessView(APIView):
 
 
 @extend_schema(responses={200: OpenApiResponse(description='Man IP'), **SANDBOX_RESPONSES})
-class SandboxManOutPortIPView(APIView):
+class SandboxManOutPortIPView(OrgScopedMixin, APIView):
     """API view to retrieve the MAN out-port IP address for a sandbox."""
 
     queryset = Sandbox.objects.none()
+    org_field = 'allocation_unit__pool__definition__organization'
 
     # noinspection PyMethodMayBeStatic
     def get(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Retrieve a man out port ip address."""
-        sandbox = sandboxes.get_sandbox(kwargs['sandbox_uuid'])
+        sandbox = self.get_object_for_org(Sandbox, pk=kwargs['sandbox_uuid'], ready=True)
         man_ip = sandboxes.get_topology_instance(sandbox).ip
         return Response({'ip': man_ip})
 
 
 @extend_schema(responses={200: OpenApiResponse(description='SSH Config File'), **SANDBOX_RESPONSES})
-class PoolManagementSSHAccessView(APIView):
+class PoolManagementSSHAccessView(OrgScopedMixin, APIView):
     """API view to generate management SSH access config for a pool."""
 
     queryset = Pool.objects.none()
+    org_field = 'definition__organization'
 
     # noinspection PyMethodMayBeStatic
     def get(self, request: Request, *args: Any, **kwargs: Any) -> Response | HttpResponse:
         """Generate SSH config for User access to this sandbox.
         Some values are user specific, the config contains placeholders for them."""
-        pool = pools.get_pool(kwargs['pool_id'])
+        pool = self.get_object_for_org(Pool, pk=kwargs['pool_id'])
         in_memory_zip_file = pools.get_management_ssh_access(pool)
         response = HttpResponse(FileWrapper(in_memory_zip_file), content_type='application/zip')
         response['Content-Disposition'] = 'attachment; filename=ssh-access.zip'
         return response
 
 
-class SandboxConsolesView(APIView):
+class SandboxConsolesView(OrgScopedMixin, APIView):
     """API view to retrieve SPICE console URLs for all nodes in a sandbox topology."""
 
     queryset = Sandbox.objects.none()
+    org_field = 'allocation_unit__pool__definition__organization'
 
     @extend_schema(
         responses={200: OpenApiResponse(description='Console URLs'), **SANDBOX_RESPONSES},
@@ -1353,7 +1409,7 @@ class SandboxConsolesView(APIView):
     def get(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Retrieve spice console urls for all machines in the topology. Returns 202 if
         consoles are not ready yet."""
-        sandbox = sandboxes.get_sandbox(kwargs['sandbox_uuid'])
+        sandbox = self.get_object_for_org(Sandbox, pk=kwargs['sandbox_uuid'], ready=True)
         topology_instance = sandboxes.get_topology_instance(sandbox)
         node_names = [host.name for host in topology_instance.get_hosts() if not host.hidden] + [
             router.name for router in topology_instance.get_routers()
@@ -1369,16 +1425,17 @@ class SandboxConsolesView(APIView):
 
 
 @extend_schema(responses={200: OpenApiResponse(description='Variables List'), **SANDBOX_RESPONSES})
-class PoolVariablesView(APIView):
+class PoolVariablesView(OrgScopedMixin, APIView):
     """API view to retrieve APG variable names from a pool's sandbox definition."""
 
     queryset = Pool.objects.none()
+    org_field = 'definition__organization'
 
     # noinspection PyMethodMayBeStatic
     def get(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Retrieve APG variables from sandbox definition of this pool, empty list if variables.yml
         was not found."""
-        pool = utils.get_object_or_404(Pool, pk=kwargs['pool_id'])
+        pool = self.get_object_for_org(Pool, pk=kwargs['pool_id'])
         definition = pool.definition
         variable_names = []
         try:
@@ -1406,7 +1463,7 @@ def _get_pool_declared_roles(pool: Pool) -> set[str] | None:
     """
     try:
         topology_definition = definitions.get_definition(
-            pool.definition.url, pool.rev_sha, settings.CRCZP_CONFIG
+            pool.definition.url, pool.rev_sha, settings.CRCZP_CONFIG, definition_obj=pool.definition
         )
     except exceptions.GitError as ex:
         LOG.warning(
@@ -1439,7 +1496,7 @@ def _get_pool_declared_roles(pool: Pool) -> set[str] | None:
         **POOL_RESPONSES,
     },
 )
-class PoolRolesView(APIView):
+class PoolRolesView(OrgScopedMixin, APIView):
     """
     get: Retrieve role grants held in a pool.
     post: Replace the roles of the users named in the body. A user absent from the body is
@@ -1447,16 +1504,17 @@ class PoolRolesView(APIView):
     """
 
     queryset = PoolRoleGrant.objects.all()
+    org_field = 'pool__definition__organization'
 
     # noinspection PyMethodMayBeStatic
     def get(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Return the pool's role grants keyed by user id."""
-        pool = utils.get_object_or_404(Pool, pk=kwargs['pool_id'])
+        pool = self.get_object_for_org(Pool, org_field='definition__organization', pk=kwargs['pool_id'])
         return Response(serializers.PoolRoleGrantsSerializer(_grants_by_user(pool)).data)
 
     def post(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Replace the roles of the users named in the body."""
-        pool = utils.get_object_or_404(Pool, pk=kwargs['pool_id'])
+        pool = self.get_object_for_org(Pool, org_field='definition__organization', pk=kwargs['pool_id'])
         body = serializers.PoolRoleGrantsSerializer().to_internal_value(request.data)
 
         declared_roles = _get_pool_declared_roles(pool)
@@ -1501,16 +1559,17 @@ class PoolRolesView(APIView):
         **SANDBOX_RESPONSES,
     }
 )
-class TopologyNodeConnectionData(APIView):
+class TopologyNodeConnectionData(OrgScopedMixin, APIView):
     """API view to retrieve connection data for a node in a sandbox topology."""
 
     queryset = Sandbox.objects.none()
     serializer_class = serializers.NodeAccessDataSerializer
+    org_field = 'allocation_unit__pool__definition__organization'
 
     # noinspection PyMethodMayBeStatic
     def get(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Retrieves data needed to establish connection to a node in the topology."""
-        sandbox = sandboxes.get_sandbox(kwargs['sandbox_uuid'])
+        sandbox = self.get_object_for_org(Sandbox, pk=kwargs['sandbox_uuid'], ready=True)
         if sandbox is None:
             raise Http404(f'Sandbox with UUID {kwargs["sandbox_uuid"]} does not exist.')
         node_name = kwargs['node_name']
@@ -1538,7 +1597,7 @@ class TopologyNodeConnectionData(APIView):
         **SANDBOX_RESPONSES,
     }
 )
-class SandboxVpnView(APIView):
+class SandboxVpnView(OrgScopedMixin, APIView):
     """
     Returns the Netbird VPN client configuration for this sandbox.
 
@@ -1572,11 +1631,12 @@ class SandboxVpnView(APIView):
 
     queryset = Sandbox.objects.none()
     serializer_class = serializers.SandboxVpnConfigSerializer
+    org_field = 'allocation_unit__pool__definition__organization'
 
     # noinspection PyMethodMayBeStatic
     def get(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Returns the Netbird VPN client configuration for this sandbox."""
-        sandbox = sandboxes.get_sandbox(self.kwargs['sandbox_uuid'])
+        sandbox = self.get_object_for_org(Sandbox, pk=self.kwargs['sandbox_uuid'], ready=True)
         users_roles = roles.resolve_users_roles(request, sandbox.allocation_unit.pool)
         setup_key, reason = netbird.resolve_vpn_setup_key_with_reason(sandbox, users_roles)
         management_url = get_client_management_url()

@@ -5,6 +5,7 @@ Definition Service module for Definition management.
 import io
 import os
 import re
+import time
 from typing import TextIO
 
 import structlog
@@ -14,6 +15,7 @@ from django.contrib.auth.models import User
 from django.core.cache import caches
 from generator.var_object import Variable
 
+from crczp.cloud_commons import Image
 from crczp.sandbox_ansible_app.lib.inventory import DefaultAnsibleHostsGroups
 from crczp.sandbox_common_lib import exceptions, git_config, utils
 from crczp.sandbox_common_lib.common_cloud import list_images
@@ -24,7 +26,7 @@ from crczp.sandbox_definition_app.lib.definition_providers import (
     GitHubProvider,
     GitlabProvider,
 )
-from crczp.sandbox_definition_app.models import Definition
+from crczp.sandbox_definition_app.models import Definition, PlatformSettings
 from crczp.topology_definition.image_naming import image_name_replace
 from crczp.topology_definition.models import DockerContainers, Host, TopologyDefinition, Volume
 from crczp.topology_definition.yaml_model import YamlModelError
@@ -38,12 +40,59 @@ VARIABLES_FILENAME = 'variables.yml'
 EBS_SNAPSHOT_ID = re.compile(r'snap-([0-9a-f]{8}|[0-9a-f]{17})')
 
 
-def create_definition(url: str, created_by: User | None, rev: str = 'master') -> Definition:
+_managed_repo_url_cache: tuple[float, str] | None = None
+_MANAGED_URL_TTL = 60.0
+
+
+def _get_managed_repo_url() -> str:
+    global _managed_repo_url_cache
+    now = time.monotonic()
+    if _managed_repo_url_cache is not None and now - _managed_repo_url_cache[0] < _MANAGED_URL_TTL:
+        return _managed_repo_url_cache[1]
+    url = PlatformSettings.load().managed_repo_url
+    _managed_repo_url_cache = (now, url)
+    return url
+
+
+def topology_cache_key(url: str, rev_sha: str, topo_path: str = SANDBOX_DEFINITION_FILENAME) -> str:
+    """Return the topology cache key; the only place its format is defined.
+
+    Upstream's key for the usual root topology.yml; legacy managed sub-paths get their own.
+    """
+    path_part = '' if topo_path == SANDBOX_DEFINITION_FILENAME else f'-{topo_path}'
+    return f'definition-{url}-rev-sha-{rev_sha}{path_part}-topology-v2'
+
+
+def _topology_file_path(definition: Definition | None) -> str:
+    """Return the in-repo path to topology.yml for a Definition.
+
+    Branch-based managed definitions (rev != 'main') have topology.yml at the
+    repo root on their branch. Legacy managed definitions still on rev='main'
+    use the old ``{org}/{name}/topology.yml`` sub-directory path. Regular
+    (non-managed) definitions always use the repo root.
+    """
+    if definition is not None:
+        managed_url = _get_managed_repo_url()
+        if managed_url and definition.url == managed_url:
+            if definition.rev == 'main':
+                return f'{definition.organization}/{definition.name}/{SANDBOX_DEFINITION_FILENAME}'
+            return SANDBOX_DEFINITION_FILENAME
+    return SANDBOX_DEFINITION_FILENAME
+
+
+def create_definition(
+    url: str,
+    created_by: User | None,
+    rev: str = 'master',
+    organization: str | None = 'legacy',
+) -> Definition:
     """Validates and creates a new definition in database.
 
     :param url: URL of sandbox definition Git repository
     :param created_by: User creating sandbox definition
     :param rev: Revision of the repository
+    :param organization: Organization ID from Keycloak org_id claim, or None for a
+        shared catalogue definition
     :return: New definition instance
     """
     force_refresh = (
@@ -62,13 +111,16 @@ def create_definition(url: str, created_by: User | None, rev: str = 'master') ->
         data={'name': top_def.name, 'url': url, 'rev': rev}
     )
     if not serializer.is_valid():
-        if str(serializer.errors).find("code='unique'") != -1:
-            error_message = 'Error: Definition with these parameters already exists'
-        else:
-            error_message = f'Unknown error: {serializer.errors}'
-
-        raise exceptions.ValidationError(error_message)
-    return serializer.save(created_by=created_by)
+        raise exceptions.ValidationError(f'Unknown error: {serializer.errors}')
+    # Uniqueness is per owner (an organization, or the shared catalogue), matching the
+    # model constraints; the serializer cannot check it because the owner is not input.
+    if Definition.objects.filter(
+        url=url, rev=rev, name=top_def.name, **Definition.owner_fields(organization),
+    ).exists():
+        raise exceptions.ValidationError('Error: Definition with these parameters already exists')
+    return serializer.save(
+        created_by=created_by, **Definition.owner_fields(organization),
+    )
 
 
 def load_definition(stream: TextIO) -> TopologyDefinition:
@@ -114,7 +166,9 @@ def load_docker_containers(stream: TextIO) -> DockerContainers:
 
 
 def get_definition(
-    url: str, rev: str, config: CrczpConfiguration, *, force_refresh: bool = False
+    url: str, rev: str, config: CrczpConfiguration, *,
+    force_refresh: bool = False,
+    definition_obj: Definition | None = None,
 ) -> TopologyDefinition:
     """Get sandbox definition file content as TopologyDefinition.
 
@@ -122,28 +176,29 @@ def get_definition(
     :param rev: Revision of the repository
     :param config: CrczpConfiguration
     :param force_refresh: Skip the cache read and fetch fresh, still refreshing the cache entry
+    :param definition_obj: Optional Definition model; when provided, managed
+        definitions resolve to the correct sub-path automatically.
     :return: Topology definition
     :raise: GitError if GIT error occurs, ValidationError if definition is incorrect
     """
+    topo_path = _topology_file_path(definition_obj)
     cache = caches['topology_cache']
     provider = get_def_provider(url, config)
     rev_sha = provider.get_rev_sha(rev)
-    # The cache holds pickled TopologyDefinitions; the suffix changes with their class layout
-    # (v2: pydantic models), so a pickle of an older layout is never read back.
-    cache_key = f'definition-{url}-rev-sha-{rev_sha}-topology-v2'
+    cache_key = topology_cache_key(url, rev_sha, topo_path)
     if not force_refresh:
         top_def = cache.get(cache_key, None)
         if top_def is not None:
             return top_def
 
     try:
-        definition = provider.get_file(SANDBOX_DEFINITION_FILENAME, rev_sha)
+        file_content = provider.get_file(topo_path, rev_sha)
     except exceptions.GitError as ex:
         raise exceptions.GitError(
-            f'Failed to get sandbox definition file {SANDBOX_DEFINITION_FILENAME}.\n' + str(ex)
+            f'Failed to get sandbox definition file {topo_path}.\n' + str(ex)
         ) from ex
 
-    top_def = load_definition(io.StringIO(definition))
+    top_def = load_definition(io.StringIO(file_content))
     validate_topology_definition(top_def)
     cache.set(cache_key, top_def)
     return top_def
@@ -256,6 +311,17 @@ def validate_network_forwarding_enabled(topology_definition: TopologyDefinition)
         )
 
 
+def _list_images_with(names: set[str]) -> list[Image]:
+    """
+    Return the cached image list, refetched once if any of ``names`` is missing from it, so that
+    images uploaded after the list was cached are found.
+    """
+    images = list_images()
+    if names <= {image.name for image in images}:
+        return images
+    return list_images(cached=False)
+
+
 def validate_volumes(topology_definition: TopologyDefinition) -> None:
     """
     Validates that the images (OpenStack) or snapshots (AWS) of host volumes exist and that no
@@ -267,10 +333,13 @@ def validate_volumes(topology_definition: TopologyDefinition) -> None:
     hosts = [(host, volumes) for host in topology_definition.hosts if (volumes := host.volumes)]
     if not hosts:
         return
-    min_disks = {image.name: image.min_disk or 0 for image in list_images()}
     extra_images = {
         volume.image for _, volumes in hosts for volume in volumes[1:] if volume.image is not None
     }
+    image_names = {host.base_box.image for host, _ in hosts}
+    if not settings.AWS_PROVIDER_CONFIGURED:
+        image_names |= extra_images
+    min_disks = {image.name: image.min_disk or 0 for image in _list_images_with(image_names)}
     if settings.AWS_PROVIDER_CONFIGURED:
         extra_sizes = _get_snapshot_sizes(extra_images)
         extra_source = 'size of snapshot'
@@ -348,7 +417,6 @@ def validate_topology_definition(topology_definition: TopologyDefinition) -> Non
 
     client = utils.get_terraform_client()
     terraform_flavors = client.get_flavors_dict()
-    terraform_images = [image.name for image in list_images()]
 
     used_flavors = [host.flavor for host in topology_definition.hosts] + [
         router.flavor for router in topology_definition.routers
@@ -357,6 +425,7 @@ def validate_topology_definition(topology_definition: TopologyDefinition) -> Non
     used_images = [host.base_box.image for host in topology_definition.hosts] + [
         router.base_box.image for router in topology_definition.routers
     ]
+    terraform_images = {image.name for image in _list_images_with(set(used_images))}
 
     for flavor in used_flavors:
         if flavor not in terraform_flavors:
